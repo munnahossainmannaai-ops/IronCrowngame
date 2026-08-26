@@ -34,12 +34,13 @@ export interface Building {
   progress: number; built: boolean;
   queue: { type: UnitType; t: number; total: number }[];
   atkT: number;
+  flash: number;
 }
 
 export type NodeKind = "tree" | "rock" | "mine";
 export interface ResNode { id: number; kind: NodeKind; x: number; y: number; amount: number; max: number; r: number; seed: number; }
 export interface Projectile { id: number; x: number; y: number; vx: number; vy: number; dmg: number; side: Side; tgtUnit: number | null; tgtBld: number | null; }
-export interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; size: number; color: string; kind: "dot" | "spark" | "smoke" | "chip" | "ring"; }
+export interface Particle { x: number; y: number; vx: number; vy: number; life: number; max: number; size: number; color: string; kind: "dot" | "spark" | "smoke" | "chip" | "ring" | "slash"; }
 export interface FloatText { x: number; y: number; text: string; color: string; life: number; max: number; size: number; }
 export interface BannerMsg { id: number; text: string; sub: string; kind: "raid" | "good" | "bad" | "info"; t: number; ttl: number; }
 
@@ -346,7 +347,7 @@ export class Game {
     const b: Building = {
       id: UID++, type, side, x, y, w: def.w, h: def.h,
       hp: built ? def.hp : 12, maxHp: def.hp,
-      progress: built ? 1 : 0, built, queue: [], atkT: 0,
+      progress: built ? 1 : 0, built, queue: [], atkT: 0, flash: 0,
     };
     this.buildings.push(b);
     return b;
@@ -661,6 +662,7 @@ export class Game {
   private damageBuilding(b: Building, rawDmg: number) {
     const dmg = Math.max(1, Math.round(rawDmg * rnd(0.85, 1.15)));
     b.hp -= dmg;
+    b.flash = 0.12;
     if (Math.random() < 0.4) this.burst(b.x + rnd(-b.w / 3, b.w / 3), b.y + rnd(-b.h / 3, b.h / 3), 2, "#8f8371", "chip");
     if (b.hp <= 0) this.destroyBuilding(b);
   }
@@ -886,13 +888,26 @@ export class Game {
       p.x += p.vx * dt; p.y += p.vy * dt;
       p.vx *= 0.92; p.vy *= 0.92;
       if (p.kind === "chip") p.vy += 200 * dt;
+      if (p.kind === "smoke") { p.vy -= 22 * dt; p.vx += Math.sin((p.y + p.x) * 0.05) * 6 * dt; }
     }
   }
 
   private updateBuilding(b: Building, dt: number) {
+    b.flash = Math.max(0, b.flash - dt);
     if (!b.built) {
       // workers contribute from updateUnit; nothing here
       return;
+    }
+    // ambient village life + burning damage
+    if (b.side === 0) {
+      if (b.type === "house" && Math.random() < dt * 0.45) {
+        this.parts.push({ x: b.x + 15, y: b.y - 24, vx: rnd(-4, 4), vy: -17, life: 1.7, max: 1.7, size: rnd(4, 6), color: "#b8b0a2", kind: "smoke" });
+      }
+      const frac = b.hp / b.maxHp;
+      if (frac < 0.45) {
+        if (Math.random() < dt * 8) this.parts.push({ x: b.x + rnd(-b.w / 3, b.w / 3), y: b.y + rnd(-b.h / 3, 0), vx: rnd(-6, 6), vy: -26, life: 1.3, max: 1.3, size: rnd(5, 10), color: "#4a4642", kind: "smoke" });
+        if (Math.random() < dt * 7) this.parts.push({ x: b.x + rnd(-b.w / 3, b.w / 3), y: b.y + rnd(-b.h / 4, 0), vx: rnd(-12, 12), vy: rnd(-70, -30), life: 0.5, max: 0.5, size: rnd(1.5, 3), color: Math.random() < 0.5 ? "#e08030" : "#f6b03e", kind: "spark" });
+      }
     }
     // training queue
     if (b.queue.length) {
@@ -1199,6 +1214,7 @@ export class Game {
           if (target) this.damageUnit(target, dmg, u);
           else if (targetB) this.damageBuilding(targetB, dmg);
           this.burst(tx - Math.cos(u.dir) * tr * 0.4, ty - Math.sin(u.dir) * tr * 0.4, 3, "#e8e2d0", "spark");
+          this.parts.push({ x: (u.x + tx) / 2, y: (u.y + ty) / 2 - 8, vx: u.dir, vy: 0, life: 0.15, max: 0.15, size: tr + u.r + 12, color: "#fff3d8", kind: "slash" });
         }
       }
     }
