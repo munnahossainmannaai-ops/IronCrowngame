@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Game } from "./game/engine";
 import type { HudSnapshot } from "./game/engine";
-import { BUILDINGS, BUILD_ORDER, UNITS, RES_KEYS, DIFFS, DIFF_KEYS, TOTAL_WAVES } from "./game/data";
-import type { BuildingType, UnitType, DiffKey, Res } from "./game/data";
+import { BUILDINGS, BUILD_ORDER, UNITS, RES_KEYS, DIFFS, DIFF_KEYS, TOTAL_WAVES, FORMATIONS, RESEARCH } from "./game/data";
+import type { BuildingType, UnitType, DiffKey, Res, Formation } from "./game/data";
 
 // ================= icons =================
 const S = ({ children, size = 16, className = "" }: { children: React.ReactNode; size?: number; className?: string }) => (
@@ -73,12 +73,24 @@ const IcHorse = (p: { size?: number; className?: string }) => (
 const IcKeep = (p: { size?: number; className?: string }) => (
   <S {...p}><path d="M4 21V9h3V5h2v2h2V5h2v2h2V5h2v4h3v12" /><path d="M2 21h20M10 21v-5a2 2 0 0 1 4 0v5" /></S>
 );
+const IcAnvil = (p: { size?: number; className?: string }) => (
+  <S {...p}><path d="M6 7h12c0 3-2.5 5-6 5h-1v3h3l1 4H9l1-4h3v-3C8.5 12 6 10 6 7Z" /><path d="M4 7h2" /></S>
+);
+const IcFlame = (p: { size?: number; className?: string }) => (
+  <S {...p}><path d="M12 3c2 4 6 6 6 10a6 6 0 0 1-12 0c0-2.5 1.5-4 2.5-5.5C9 9 10 10.5 11 10c-.5-2.5 0-5 1-7Z" /></S>
+);
+const IcBolt = (p: { size?: number; className?: string }) => (
+  <S {...p}><path d="M13 2 4 14h6l-1 8 9-12h-6Z" /></S>
+);
+const IcCrosshair = (p: { size?: number; className?: string }) => (
+  <S {...p}><circle cx="12" cy="12" r="7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></S>
+);
 
 const RES_ICON: Record<Res, (p: { size?: number; className?: string }) => React.ReactElement> = {
   food: IcWheat, wood: IcWood, gold: IcGold, stone: IcStone,
 };
 const BLD_ICON: Record<BuildingType, (p: { size?: number; className?: string }) => React.ReactElement> = {
-  keep: IcKeep, house: IcHouse, farm: IcFarm, barracks: IcSword, range: IcBow, stable: IcHorse, tower: IcTower,
+  keep: IcKeep, house: IcHouse, farm: IcFarm, barracks: IcSword, range: IcBow, blacksmith: IcAnvil, stable: IcHorse, tower: IcTower,
 };
 const UNIT_ICON: Record<string, (p: { size?: number; className?: string }) => React.ReactElement> = {
   villager: IcHammer, militia: IcSword, archer: IcBow, knight: IcHorse,
@@ -115,6 +127,46 @@ const bannerStyle: Record<string, { color: string; Icon: (p: { size?: number; cl
   bad: { color: "#e06048", Icon: IcSkull },
   info: { color: "#efe3c2", Icon: IcFlag },
 };
+
+function FormationGlyph({ kind, active }: { kind: Formation; active: boolean }) {
+  const col = active ? "#f6d488" : "#8a7a54";
+  const dot = (x: number, y: number, k: number) => <circle key={k} cx={x} cy={y} r="1.6" fill={col} />;
+  let pts: [number, number][] = [];
+  if (kind === "blob") pts = [[6, 6], [12, 6], [18, 6], [6, 12], [12, 12], [18, 12], [6, 18], [12, 18], [18, 18]];
+  else if (kind === "line") pts = [[3, 12], [7.5, 12], [12, 12], [16.5, 12], [21, 12]];
+  else if (kind === "wedge") pts = [[12, 4], [8, 9], [16, 9], [4, 14], [20, 14], [12, 14], [8, 19], [16, 19]];
+  else pts = [[12, 4], [18.5, 7], [20, 14], [15.5, 19.5], [8.5, 19.5], [4, 14], [5.5, 7]];
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24">
+      {pts.map((p, i) => dot(p[0], p[1], i))}
+    </svg>
+  );
+}
+
+function SkillBtn({
+  icon, label, kbd, cd, max, onClick, title, active,
+}: {
+  icon: React.ReactNode; label: string; kbd: string; cd: number; max: number;
+  onClick: () => void; title: string; active?: boolean;
+}) {
+  const ready = cd <= 0;
+  const pct = ready ? 0 : cd / max;
+  return (
+    <button
+      className={`cmd-btn relative !h-11 !w-[62px] overflow-hidden ${active ? "pulse-gold" : ""}`}
+      disabled={!ready}
+      onClick={onClick}
+      title={title}
+    >
+      {!ready && (
+        <span className="absolute inset-0 bg-black/70" style={{ clipPath: `inset(0 0 ${(1 - pct) * 100}% 0)` }} />
+      )}
+      {icon}
+      <span className="font-display text-[8px] font-bold tracking-wide">{ready ? label : `${Math.ceil(cd)}s`}</span>
+      <span className="absolute bottom-0.5 right-1 text-[8px] text-[#8a7a54]">{kbd}</span>
+    </button>
+  );
+}
 
 // ================= App =================
 export default function App() {
@@ -183,6 +235,15 @@ export default function App() {
                 <IcPop size={16} className={hud.popUsed >= hud.popCap ? "text-[#e06048]" : "text-[#e0aa3e]"} />
                 <span className={`font-body text-sm font-bold tabular-nums ${hud.popUsed >= hud.popCap ? "text-[#e06048]" : "text-[#efe3c2]"}`}>
                   {hud.popUsed}/{hud.popCap}
+                </span>
+              </span>
+              <span
+                className="flex items-center gap-1 border border-[#6b5226] bg-[#241b12] px-1.5 py-0.5"
+                title={`${hud.ageName} — age up at your Keep`}
+              >
+                <IcCrown size={13} className="text-[#e0aa3e]" />
+                <span className="font-display text-[10px] font-black tracking-[0.1em] text-[#f6d488]">
+                  {"I".repeat(hud.age)} · {hud.ageName.replace(" Age", "").toUpperCase()}
                 </span>
               </span>
             </div>
@@ -291,18 +352,25 @@ export default function App() {
                   BUILD_ORDER.map((bt) => {
                     const def = BUILDINGS[bt];
                     const I = BLD_ICON[bt];
-                    const ok = afford(def.cost);
+                    const locked = def.needsAge > hud!.age;
+                    const ok = afford(def.cost) && !locked;
                     return (
                       <button
                         key={bt}
-                        className={`cmd-btn ${placing === bt ? "!border-[#e0aa3e] !bg-[#362816]" : ""}`}
+                        className={`cmd-btn relative ${placing === bt ? "!border-[#e0aa3e] !bg-[#362816]" : ""} ${locked ? "!opacity-50" : ""}`}
                         disabled={!ok}
                         onClick={() => g()?.setPlacement(bt)}
-                        title={`${def.name} — ${def.desc}`}
+                        title={locked ? `${def.name} — requires the ${def.needsAge === 2 ? "Feudal" : "Castle"} Age` : `${def.name} — ${def.desc}`}
                       >
-                        <I size={20} className="text-[#e0aa3e]" />
+                        <I size={20} className={locked ? "text-[#8a7a54]" : "text-[#e0aa3e]"} />
                         <span className="font-display text-[9px] font-bold tracking-wide">{def.name.split(" ")[0]}</span>
-                        <Cost cost={def.cost} res={hud!.res} />
+                        {locked ? (
+                          <span className="flex items-center gap-0.5 text-[9px] font-bold text-[#c23b2e]">
+                            <IcShield size={9} /> AGE {def.needsAge === 3 ? "III" : "II"}
+                          </span>
+                        ) : (
+                          <Cost cost={def.cost} res={hud!.res} />
+                        )}
                       </button>
                     );
                   })}
@@ -358,6 +426,39 @@ export default function App() {
                       <span className="font-display text-[9px] font-bold tracking-wide">Charge</span>
                       <span className="text-[9px] text-[#8a7a54]"><kbd className="keycap !text-[9px]">F3</kbd></span>
                     </button>
+                    <button
+                      className={`cmd-btn ${hud!.armed ? "!border-[#c23b2e] !bg-[#3a1410]" : ""}`}
+                      onClick={() => g()?.toggleArmed()}
+                      title="Attack-move: then click ground (A)"
+                    >
+                      <IcCrosshair size={20} className="text-[#c23b2e]" />
+                      <span className="font-display text-[9px] font-bold tracking-wide">{hud!.armed ? "Click ground…" : "Atk-Move"}</span>
+                      <span className="text-[9px] text-[#8a7a54]"><kbd className="keycap !text-[9px]">A</kbd></span>
+                    </button>
+                    <button className="cmd-btn" onClick={() => g()?.stopSelected()} title="Stop all orders (S)">
+                      <IcPause size={20} className="text-[#e0aa3e]" />
+                      <span className="font-display text-[9px] font-bold tracking-wide">Stop</span>
+                      <span className="text-[9px] text-[#8a7a54]"><kbd className="keycap !text-[9px]">S</kbd></span>
+                    </button>
+
+                    {/* formation selector */}
+                    <div className="ml-1 flex items-center gap-1 self-center border-l border-[#5d4820] pl-2">
+                      {FORMATIONS.map((f) => {
+                        const active = hud!.formation === f.key;
+                        return (
+                          <button
+                            key={f.key}
+                            className={`cmd-btn !h-12 !w-[52px] ${active ? "!border-[#e0aa3e] !bg-[#362816]" : ""}`}
+                            onClick={() => g()?.setFormation(f.key)}
+                            title={`${f.name} — ${f.blurb}${f.hotkey ? ` (${f.hotkey})` : ""}`}
+                          >
+                            <FormationGlyph kind={f.key} active={active} />
+                            <span className="font-display text-[8px] font-bold tracking-wide">{f.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     {sel && (
                       <div className="ml-1 flex items-center gap-2 pb-2 text-[11px] text-[#cbbc92]">
                         {Object.entries(sel.counts).map(([t, n]) => {
@@ -371,6 +472,58 @@ export default function App() {
                       </div>
                     )}
                   </>
+                )}
+
+                {/* keep: age up · blacksmith: research */}
+                {sel?.kind === "building" && sel.bType === "keep" && hud!.ageUp && (
+                  <div className="flex items-center gap-2 self-center border-l border-[#5d4820] pl-2">
+                    <button
+                      className="cmd-btn !h-14 !w-auto !flex-row !gap-2 !px-3"
+                      disabled={!afford(hud!.ageUp.cost)}
+                      onClick={() => g()?.upgradeAge()}
+                      title={`Advance to the next age (unlocks at wave ${hud!.ageUp.needWave})`}
+                    >
+                      <IcCrown size={20} className="text-[#f6d488]" />
+                      <span className="flex flex-col items-start leading-tight">
+                        <span className="font-display text-[10px] font-black tracking-wide text-[#f6d488]">AGE UP</span>
+                        {hud!.wave < hud!.ageUp.needWave ? (
+                          <span className="text-[9px] text-[#e06048]">wave {hud!.ageUp.needWave}</span>
+                        ) : (
+                          <Cost cost={hud!.ageUp.cost} res={hud!.res} />
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                )}
+                {sel?.kind === "building" && sel.bType === "blacksmith" && (
+                  <div className="flex items-center gap-1.5 self-center border-l border-[#5d4820] pl-2">
+                    {(["weapon", "armor"] as const).map((rk) => {
+                      const tier = rk === "weapon" ? hud!.weaponT : hud!.armorT;
+                      const maxed = tier >= 3;
+                      const cost = maxed ? null : RESEARCH[rk].costs[tier];
+                      const I = rk === "weapon" ? IcSword : IcShield;
+                      return (
+                        <button
+                          key={rk}
+                          className="cmd-btn !h-14 !w-auto !flex-row !gap-2 !px-3"
+                          disabled={maxed || !cost || !afford(cost)}
+                          onClick={() => g()?.research(rk)}
+                          title={`${RESEARCH[rk].name} ${rk === "weapon" ? "+7% damage" : "+8% health"} per tier`}
+                        >
+                          <I size={20} className="text-[#e0aa3e]" />
+                          <span className="flex flex-col items-start leading-tight">
+                            <span className="font-display text-[10px] font-black tracking-wide">{rk === "weapon" ? "WEAPONS" : "ARMOR"}</span>
+                            <span className="flex items-center gap-1">
+                              {[0, 1, 2].map((i) => (
+                                <span key={i} className={`h-1.5 w-3 ${i < tier ? "bg-[#e0aa3e]" : "bg-[#5d4820]"}`} />
+                              ))}
+                              {maxed ? <span className="ml-1 text-[9px] font-bold text-[#f6d488]">MAX</span> : cost && <Cost cost={cost} res={hud!.res} />}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </div>
@@ -397,25 +550,36 @@ export default function App() {
                   <Bar pct={hud.hero.xp / hud.hero.xpNeed} className="mt-0.5 h-1 w-full" fill="linear-gradient(90deg,#8a6420,#f6d488)" />
                 </div>
               </div>
-              <div className="mt-1.5 flex gap-1">
-                <button
-                  className={`cmd-btn !h-9 !w-auto flex-1 !flex-row !gap-2 ${hud.hero.buffT > 0 ? "pulse-gold" : ""}`}
-                  disabled={hud.hero.cryCd > 0}
+              <div className="mt-1.5 flex items-end gap-1">
+                <SkillBtn
+                  icon={<IcBolt size={16} className="text-[#f6d488]" />}
+                  label="CLEAVE" kbd="Q"
+                  cd={hud.skills.cleave.cd} max={hud.skills.cleave.max}
+                  onClick={() => g()?.cleave()}
+                  title="Cleave — sweeping arc damage in front of the Warlord (Q)"
+                />
+                <SkillBtn
+                  icon={<IcFlame size={16} className="text-[#8fd46a]" />}
+                  label="RALLY" kbd="E"
+                  cd={hud.skills.surge.cd} max={hud.skills.surge.max}
+                  onClick={() => g()?.surge()}
+                  title="Rally — heal the Warlord and nearby troops (E)"
+                />
+                <SkillBtn
+                  icon={<IcHorn size={16} className="text-[#e0aa3e]" />}
+                  label={hud.hero.buffT > 0 ? "RAGING" : "CRY"} kbd="␣"
+                  cd={hud.skills.cry.cd} max={hud.skills.cry.max}
                   onClick={() => g()?.warCry()}
                   title="War Cry — empower nearby troops (Space)"
-                >
-                  <IcHorn size={16} className="text-[#e0aa3e]" />
-                  <span className="font-display text-[10px] font-bold tracking-widest">
-                    {hud.hero.cryCd > 0 ? `${Math.ceil(hud.hero.cryCd)}s` : hud.hero.buffT > 0 ? "RAGING" : "WAR CRY"}
-                  </span>
-                </button>
-                <button className="cmd-btn !h-9 !w-[62px]" onClick={() => g()?.centerHero()} title="Center on Warlord (H)">
+                  active={hud.hero.buffT > 0}
+                />
+                <button className="cmd-btn !h-11 !w-[46px]" onClick={() => g()?.centerHero()} title="Center on Warlord (H)">
                   <IcCrown size={15} className="text-[#e0aa3e]" />
-                  <span className="text-[9px] text-[#8a7a54]">H</span>
+                  <span className="text-[8px] text-[#8a7a54]">H</span>
                 </button>
-                <button className="cmd-btn !h-9 !w-[62px]" onClick={() => g()?.selectAllArmy()} title="Select all army (C)">
+                <button className="cmd-btn !h-11 !w-[52px]" onClick={() => g()?.selectAllArmy()} title="Select all army (C)">
                   <IcSword size={15} className="text-[#e0aa3e]" />
-                  <span className="text-[9px] text-[#8a7a54]">C · {hud.armyCount}</span>
+                  <span className="text-[8px] text-[#8a7a54]">C·{hud.armyCount}</span>
                 </button>
               </div>
             </div>
@@ -454,9 +618,11 @@ export default function App() {
                 <div className="mt-6 grid gap-3 sm:grid-cols-2">
                   {[
                     { I: IcWood, t: "Gather", d: "Villagers fell trees, quarry stone and mine gold — haul it home before dusk." },
-                    { I: IcHammer, t: "Build", d: "Houses, farms, barracks, stables and arrow towers shape your stronghold." },
-                    { I: IcSword, t: "Command", d: "F1 follow, F2 hold the line, F3 charge — Bannerlord-style field orders." },
-                    { I: IcCrown, t: "Lead", d: "Your Warlord gains XP and levels with every kill. If he falls, all is lost." },
+                    { I: IcHammer, t: "Build", d: "Houses, farms, barracks, a blacksmith, stables and arrow towers." },
+                    { I: IcSword, t: "Command", d: "F1 follow, F2 hold, F3 charge — plus line, wedge & circle formations." },
+                    { I: IcCrown, t: "Lead", d: "Your Warlord levels with every kill and unleashes Cleave, Rally and War Cry." },
+                    { I: IcAnvil, t: "Progress", d: "Age up to Feudal & Castle for stronger troops; forge weapons and armor." },
+                    { I: IcHorse, t: "War", d: "Knights lance-charge, archers volley, towers rain arrows on the horde." },
                   ].map(({ I, t, d }, i) => (
                     <div key={t} className="fade-up flex gap-3 border border-[#6b5226]/50 bg-[#191208]/70 p-3" style={{ animationDelay: `${0.15 + i * 0.08}s` }}>
                       <I size={22} className="mt-0.5 shrink-0 text-[#e0aa3e]" />
@@ -502,12 +668,15 @@ export default function App() {
 
                 <div className="panel-iron mt-3 p-4">
                   <div className="font-display text-[11px] font-black tracking-[0.28em] text-[#e0aa3e]">FIELD MANUAL</div>
-                  <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[12px] text-[#cbbc92]">
-                    <span><kbd className="keycap">Drag</kbd> / <kbd className="keycap">Click</kbd></span><span>select troops & buildings</span>
-                    <span><kbd className="keycap">Right-click</kbd></span><span>move · attack · gather · build · farm</span>
+                  <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[11.5px] text-[#cbbc92]">
+                    <span><kbd className="keycap">Drag</kbd> / <kbd className="keycap">Dbl-click</kbd></span><span>select troops · double-click selects all of a kind</span>
+                    <span><kbd className="keycap">Right-click</kbd></span><span>move · attack · gather · build · farm · <kbd className="keycap">Shift</kbd>+R-click queues waypoints / patrol</span>
                     <span><kbd className="keycap">F1</kbd> <kbd className="keycap">F2</kbd> <kbd className="keycap">F3</kbd></span><span>follow me · hold · charge</span>
-                    <span><kbd className="keycap">Space</kbd></span><span>War Cry — hero skill</span>
-                    <span><kbd className="keycap">WASD</kbd> / <kbd className="keycap">Wheel</kbd></span><span>pan camera · zoom</span>
+                    <span><kbd className="keycap">F4</kbd> <kbd className="keycap">F5</kbd> <kbd className="keycap">F6</kbd></span><span>line · wedge · circle formation</span>
+                    <span><kbd className="keycap">Q</kbd> <kbd className="keycap">E</kbd> <kbd className="keycap">Space</kbd></span><span>Cleave · Rally · War Cry (hero skills)</span>
+                    <span><kbd className="keycap">A</kbd> <kbd className="keycap">S</kbd></span><span>attack-move (then click ground) · stop</span>
+                    <span><kbd className="keycap">1</kbd>–<kbd className="keycap">3</kbd> / <kbd className="keycap">Shift</kbd>+<kbd className="keycap">1</kbd>–<kbd className="keycap">3</kbd></span><span>recall / assign control groups</span>
+                    <span><kbd className="keycap">Arrows</kbd> / <kbd className="keycap">Wheel</kbd></span><span>pan camera · zoom (edges also pan)</span>
                     <span><kbd className="keycap">H</kbd> <kbd className="keycap">C</kbd> <kbd className="keycap">P</kbd> <kbd className="keycap">M</kbd></span><span>hero · select army · pause · mute</span>
                   </div>
                 </div>
@@ -531,7 +700,7 @@ export default function App() {
               <button className="ghost-btn" onClick={startGame}>Restart the War</button>
               <button className="ghost-btn" onClick={toMenu}>Abandon to Menu</button>
             </div>
-            <div className="mt-4 text-[11px] text-[#8a7a54]">F1 follow · F2 hold · F3 charge · Space war cry</div>
+            <div className="mt-4 text-[11px] text-[#8a7a54]">F1 follow · F2 hold · F3 charge · F4-6 formations · Q/E/Space skills</div>
           </div>
         </div>
       )}

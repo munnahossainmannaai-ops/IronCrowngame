@@ -3,14 +3,15 @@ import {
   WORLD_W, WORLD_H, TOTAL_WAVES, RES_KEYS,
   UNITS, BUILDINGS, BUILD_ORDER, TOWER,
   DIFFS, RAID_CAMPS, WATER, waveComp, titleFor, WAVE_NAMES,
+  AGES, AGE_DMG, AGE_HP, AGE_TOWER, RESEARCH, RESEARCH_MAX, SKILLS,
 } from "./data";
-import type { Res, UnitType, BuildingType, DiffKey } from "./data";
+import type { Res, UnitType, BuildingType, DiffKey, Formation, ResearchKind } from "./data";
 import { sfx } from "./audio";
 import { drawWorld, drawMinimap } from "./render";
 
 export type Side = 0 | 1;
 export type GameState = "menu" | "running" | "paused" | "over";
-export type OrderKind = "move" | "attack" | "gather" | "farm" | "build" | "follow" | "hold" | "charge";
+export type OrderKind = "move" | "attack" | "gather" | "farm" | "build" | "follow" | "hold" | "charge" | "attackmove" | "patrol";
 
 export interface Unit {
   id: number; type: UnitType; side: Side;
@@ -24,6 +25,10 @@ export interface Unit {
   farmT: number; farmTick: number;
   xp: number; level: number; xpNeed: number;
   buffT: number; hurtT: number; aiT: number; slot: number;
+  waypoints: { x: number; y: number }[];
+  patrol: { x: number; y: number }[];
+  patrolIdx: number;
+  chargeT: number;
   dead: boolean;
 }
 
@@ -72,15 +77,28 @@ export interface HudSnapshot {
   msgs: BannerMsg[];
   muted: boolean;
   diffLabel: string;
+  formation: Formation;
+  armed: boolean;
+  age: number; ageName: string;
+  ageUp: { cost: Partial<Record<Res, number>>; needWave: number } | null;
+  weaponT: number; armorT: number;
+  skills: { cry: { cd: number; max: number }; cleave: { cd: number; max: number }; surge: { cd: number; max: number } };
+  preview: { name: string; count: number }[];
 }
 
-const CRY_CD = 25, CRY_DUR = 8, CRY_RADIUS = 230;
 const PREP_FIRST = 75, PREP = 55;
+const STREAKS: { n: number; text: string }[] = [
+  { n: 3, text: "Bloody Work!" },
+  { n: 6, text: "They Break Before You!" },
+  { n: 10, text: "A River of Rust and Blood!" },
+  { n: 15, text: "Legend of Emberfall!" },
+];
 
 let UID = 1;
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const dist2 = (ax: number, ay: number, bx: number, by: number) => { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; };
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const angDiff = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 
 export class Game {
   canvas: HTMLCanvasElement;
@@ -114,15 +132,22 @@ export class Game {
   phase: "prep" | "raid" = "prep";
   phaseT = PREP_FIRST; phaseTotal = PREP_FIRST;
   kills = 0; renown = 0;
-  cryCd = 0;
+  cryCd = 0; cleaveCd = 0; surgeCd = 0;
   shake = 0; redFlash = 0; time = 0;
   hudT = 0;
+
+  age = 1; weaponT = 0; armorT = 0;
+  formation: Formation = "blob";
+  armed: "attack" | null = null;
+  groups: Record<string, number[]> = {};
 
   selUnits: number[] = [];
   selBld: number | null = null;
   placement: BuildingType | null = null;
   placeX = 0; placeY = 0; placeValid = false;
 
+  private streakK = 0; private streakT = 0; private lastStreak = 0;
+  private lastTap = { key: "", t: -9 };
   private keys = new Set<string>();
   private mouse = { x: 0, y: 0, inside: false };
   private drag: { x0: number; y0: number; x1: number; y1: number; active: boolean } | null = null;
@@ -188,7 +213,25 @@ export class Game {
       const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
       if (e.button === 0) {
         if (this.placement) { this.tryPlace(); return; }
+        if (this.armed) {
+          const w = this.screenToWorld(sx, sy);
+          this.issueAttackMove(w.x, w.y);
+          return;
+        }
         this.drag = { x0: sx, y0: sy, x1: sx, y1: sy, active: false };
+      }
+    });
+    on(cv, "dblclick", (e: MouseEvent) => {
+      if (this.state !== "running") return;
+      const rect = cv.getBoundingClientRect();
+      const w = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+      const u = this.unitAt(w.x, w.y);
+      if (u && u.side === 0) {
+        this.selBld = null;
+        this.selUnits = this.units
+          .filter((o) => o.side === 0 && !o.dead && o.type === u.type && dist2(o.x, o.y, w.x, w.y) < 420 * 420)
+          .map((o) => o.id);
+        if (this.selUnits.length) sfx.select();
       }
     });
     on(window, "mousemove", (e: MouseEvent) => {
@@ -218,12 +261,12 @@ export class Game {
         else this.selectAt(this.mouse.x, this.mouse.y);
       }
     });
-    on(cv, "contextmenu", (e: Event) => {
+    on(cv, "contextmenu", (e: MouseEvent) => {
       e.preventDefault();
       if (this.state !== "running") return;
       if (this.placement) { this.placement = null; sfx.click(); return; }
       const w = this.screenToWorld(this.mouse.x, this.mouse.y);
-      this.contextOrder(w.x, w.y);
+      this.contextOrder(w.x, w.y, e.shiftKey);
     });
     on(cv, "wheel", (e: WheelEvent) => {
       e.preventDefault();
@@ -235,6 +278,7 @@ export class Game {
       if (k === "m") { this.toggleMute(); return; }
       if (k === "p" || k === "escape") {
         if (this.placement) { this.placement = null; sfx.click(); return; }
+        if (this.armed) { this.armed = null; sfx.click(); return; }
         this.togglePause();
         return;
       }
@@ -243,9 +287,33 @@ export class Game {
       if (k === "f1") { e.preventDefault(); this.orderFollow(); }
       if (k === "f2") { e.preventDefault(); this.orderHold(); }
       if (k === "f3") { e.preventDefault(); this.orderCharge(); }
+      if (k === "f4") { e.preventDefault(); this.setFormation("line"); }
+      if (k === "f5") { e.preventDefault(); this.setFormation("wedge"); }
+      if (k === "f6") { e.preventDefault(); this.setFormation("circle"); }
       if (k === " ") { e.preventDefault(); this.warCry(); }
+      if (k === "q") this.cleave();
+      if (k === "e") this.surge();
+      if (k === "s") this.stopSelected();
+      if (k === "a") this.toggleArmed();
       if (k === "h") this.centerHero();
       if (k === "c") this.selectAllArmy();
+      // control groups: Shift+1..3 assign, 1..3 select, double-tap centers
+      const code = e.code;
+      if (code === "Digit1" || code === "Digit2" || code === "Digit3") {
+        const d = code.slice(5);
+        if (e.shiftKey) {
+          this.groups[d] = [...this.selUnits];
+          this.banner(`Warband ${d} Raised`, `${this.selUnits.length} soldiers bound to key ${d}.`, "info");
+          sfx.click();
+        } else {
+          const ids = (this.groups[d] || []).filter((id) => this.units.some((u) => u.id === id && !u.dead));
+          if (ids.length) {
+            this.selUnits = ids; this.selBld = null; sfx.select();
+            if (this.lastTap.key === d && this.time - this.lastTap.t < 0.4) this.centerOnSelection();
+            this.lastTap = { key: d, t: this.time };
+          }
+        }
+      }
     });
     on(window, "keyup", (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase()));
     on(window, "resize", () => this.resize());
@@ -275,7 +343,6 @@ export class Game {
     }
     this.clampCam();
   }
-
   screenToWorld(sx: number, sy: number) {
     return {
       x: this.cam.x + (sx - this.cssW / 2) / this.cam.zoom,
@@ -294,8 +361,11 @@ export class Game {
     this.pending = []; this.msgs = [];
     this.res = { food: 220, wood: 160, gold: 120, stone: 60 };
     this.wave = 0; this.day = 1; this.phase = "prep"; this.phaseT = PREP_FIRST; this.phaseTotal = PREP_FIRST;
-    this.kills = 0; this.renown = 0; this.cryCd = 0; this.result = null;
+    this.kills = 0; this.renown = 0; this.cryCd = 0; this.cleaveCd = 0; this.surgeCd = 0; this.result = null;
     this.selUnits = []; this.selBld = null; this.placement = null;
+    this.age = 1; this.weaponT = 0; this.armorT = 0;
+    this.formation = "blob"; this.armed = null; this.groups = {};
+    this.streakK = 0; this.streakT = 0; this.lastStreak = 0;
     this.cam = { x: 760, y: 820, zoom: 1 };
 
     this.keep = this.addBuilding("keep", 760, 820, 0, true);
@@ -316,8 +386,11 @@ export class Game {
     this.addCluster("tree", 560, 1010, 6, 56);
     this.addNode("mine", 590, 660, 260);
     this.addNode("mine", 1210, 1030, 260);
+    this.addNode("mine", 1620, 430, 300);
     this.addCluster("rock", 950, 1050, 5, 50);
     this.addCluster("rock", 540, 560, 3, 44);
+    this.addCluster("rock", 1150, 300, 4, 50);
+    this.addCluster("tree", 1500, 1250, 6, 60);
     // wild clusters
     const kinds: NodeKind[] = ["tree", "tree", "tree", "rock", "mine"];
     for (let i = 0; i < 22; i++) {
@@ -353,20 +426,28 @@ export class Game {
     return b;
   }
 
+  private dmgMult() { return (1 + AGE_DMG * (this.age - 1)) * (1 + RESEARCH.weapon.per * this.weaponT); }
+  private hpMult() { return (1 + AGE_HP * (this.age - 1)) * (1 + RESEARCH.armor.per * this.armorT); }
+
   spawnUnit(type: UnitType, x: number, y: number, side: Side): Unit {
     const d = UNITS[type];
     const m = side === 1 ? DIFFS[this.diff] : null;
+    const buff = side === 0 && type !== "villager";
+    const hp = Math.round(d.hp * (m ? m.hp : 1) * (buff ? this.hpMult() : 1));
     const u: Unit = {
       id: UID++, type, side,
       x: clamp(x, 20, WORLD_W - 20), y: clamp(y, 20, WORLD_H - 20), dir: side === 1 ? Math.PI : 0, r: d.radius,
-      hp: Math.round(d.hp * (m ? m.hp : 1)), maxHp: Math.round(d.hp * (m ? m.hp : 1)),
-      dmg: d.dmg * (m ? m.dmg : 1), speed: d.speed, range: d.range, atkCd: d.atkCd, atkT: rnd(0, 0.3),
+      hp, maxHp: hp,
+      dmg: d.dmg * (m ? m.dmg : 1) * (buff ? this.dmgMult() : 1),
+      speed: d.speed, range: d.range, atkCd: d.atkCd, atkT: rnd(0, 0.3),
       order: null, mx: 0, my: 0, hasMove: false,
       tgtUnit: null, tgtBld: null, node: null, farm: null, site: null,
       gatherT: 0, carrying: 0, carryKind: null, returning: false,
       farmT: 0, farmTick: 0,
       xp: 0, level: 1, xpNeed: 60,
-      buffT: 0, hurtT: 0, aiT: rnd(0, 0.3), slot: 0, dead: false,
+      buffT: 0, hurtT: 0, aiT: rnd(0, 0.3), slot: 0,
+      waypoints: [], patrol: [], patrolIdx: 0, chargeT: 0,
+      dead: false,
     };
     this.units.push(u);
     return u;
@@ -444,6 +525,13 @@ export class Game {
     if (this.selUnits.length) sfx.select();
   }
   centerHero() { this.cam.x = this.hero.x; this.cam.y = this.hero.y; this.clampCam(); }
+  private centerOnSelection() {
+    const picked = this.units.filter((u) => this.selUnits.includes(u.id) && !u.dead);
+    if (!picked.length) return;
+    this.cam.x = picked.reduce((s, u) => s + u.x, 0) / picked.length;
+    this.cam.y = picked.reduce((s, u) => s + u.y, 0) / picked.length;
+    this.clampCam();
+  }
 
   private selSoldiers(): Unit[] {
     return this.selUnits
@@ -451,7 +539,33 @@ export class Game {
       .filter((u): u is Unit => !!u && !u.dead && u.side === 0 && u.type !== "villager");
   }
 
-  private contextOrder(wx: number, wy: number) {
+  private formOff(i: number, n: number): { x: number; y: number } {
+    const f = this.formation;
+    if (f === "line") return { x: (i - (n - 1) / 2) * 26, y: (i % 2) * 10 - 5 };
+    if (f === "wedge") {
+      if (i === 0) return { x: 0, y: 0 };
+      const k = Math.ceil(i / 2);
+      return { x: (i % 2 ? 1 : -1) * k * 26, y: k * 18 };
+    }
+    if (f === "circle") {
+      const a = (i / Math.max(1, n)) * Math.PI * 2;
+      const r = Math.max(34, n * 4.2);
+      return { x: Math.cos(a) * r, y: Math.sin(a) * r };
+    }
+    const cols = Math.ceil(Math.sqrt(n));
+    const col = i % cols, row = Math.floor(i / cols);
+    return { x: (col - (cols - 1) / 2) * 30, y: (row - (Math.ceil(n / cols) - 1) / 2) * 30 };
+  }
+
+  setFormation(f: Formation) {
+    if (this.formation === f) return;
+    this.formation = f;
+    const name = f === "line" ? "Line" : f === "wedge" ? "Wedge" : f === "circle" ? "Circle" : "Mob";
+    this.banner(`${name} Formation`, f === "line" ? "A shield wall of steel." : f === "wedge" ? "The boar's snout — break them." : f === "circle" ? "The hedgehog — guards every side." : "Loose order.", "info");
+    sfx.click();
+  }
+
+  private contextOrder(wx: number, wy: number, shift: boolean) {
     const villagers = this.selUnits
       .map((id) => this.units.find((u) => u.id === id))
       .filter((u): u is Unit => !!u && !u.dead && u.side === 0 && u.type === "villager");
@@ -471,12 +585,12 @@ export class Game {
       return;
     }
     const node = this.nodeAt(wx, wy);
-    if (node && villagers.length) {
+    if (node && villagers.length && !shift) {
       for (const v of villagers) this.setOrder(v, "gather", { node: node.id });
       sfx.click();
       return;
     }
-    if (b && b.side === 0) {
+    if (b && b.side === 0 && !shift) {
       if (b.type === "farm" && b.built && villagers.length) {
         for (const v of villagers) this.setOrder(v, "farm", { farm: b.id });
         sfx.click();
@@ -488,13 +602,40 @@ export class Game {
         return;
       }
     }
-    // plain move with formation
+
+    const tx = clamp(wx, 20, WORLD_W - 20), ty = clamp(wy, 20, WORLD_H - 20);
     const movers = [...soldiers, ...villagers];
-    const cols = Math.ceil(Math.sqrt(movers.length));
+
+    if (shift) {
+      // extend patrol route / waypoints
+      let extended = false;
+      for (const u of movers) {
+        if (u.type === "villager") continue;
+        if (u.patrol.length > 0) {
+          if (u.patrol.length < 6) { u.patrol.push({ x: tx, y: ty }); extended = true; }
+        } else if ((u.order === "move" || u.order === "attackmove" || u.hasMove) && u.waypoints.length < 8) {
+          u.waypoints.push({ x: tx, y: ty }); extended = true;
+        } else {
+          u.patrol = [{ x: tx, y: ty }];
+          u.patrolIdx = 0;
+          u.order = "patrol";
+          u.tgtUnit = null; u.tgtBld = null;
+          u.mx = tx; u.my = ty; u.hasMove = true;
+          extended = true;
+        }
+      }
+      if (extended) {
+        this.burst(tx, ty, 6, "#9fd4e8", "spark");
+        this.addText(tx, ty - 14, "Route set", "#9fd4e8", 11);
+        sfx.click();
+      }
+      return;
+    }
+
+    // plain move with active formation
     movers.forEach((u, i) => {
-      const col = i % cols, row = Math.floor(i / cols);
-      const ox = (col - (cols - 1) / 2) * 30, oy = (row - (Math.ceil(movers.length / cols) - 1) / 2) * 30;
-      this.setOrder(u, "move", { x: clamp(wx + ox, 20, WORLD_W - 20), y: clamp(wy + oy, 20, WORLD_H - 20) });
+      const off = this.formOff(i, movers.length);
+      this.setOrder(u, "move", { x: clamp(tx + off.x, 20, WORLD_W - 20), y: clamp(ty + off.y, 20, WORLD_H - 20) });
     });
     this.burst(wx, wy, 6, "#e0aa3e", "spark");
     sfx.click();
@@ -508,6 +649,7 @@ export class Game {
     u.farm = refs.farm ?? null;
     u.site = refs.site ?? null;
     u.returning = false; u.carrying = 0; u.carryKind = null;
+    u.waypoints = []; u.patrol = []; u.patrolIdx = 0;
     if (refs.x !== undefined && refs.y !== undefined) { u.mx = refs.x; u.my = refs.y; u.hasMove = true; }
     else u.hasMove = false;
   }
@@ -527,27 +669,97 @@ export class Game {
     for (const u of s) this.setOrder(u, "charge");
     if (s.length) { this.banner("CHARGE!", "No quarter given.", "info"); sfx.horn(); }
   }
+  stopSelected() {
+    const picked = this.selUnits.map((id) => this.units.find((u) => u.id === id)).filter((u): u is Unit => !!u && !u.dead && u.side === 0);
+    for (const u of picked) this.setOrder(u, u.type === "villager" ? "move" : "hold");
+    for (const u of picked) { u.order = null; u.hasMove = false; }
+    if (picked.length) { this.addText(picked[0].x, picked[0].y - 22, "Stand down", "#d8c69a", 11); sfx.click(); }
+  }
+  toggleArmed() {
+    if (this.armed) { this.armed = null; sfx.click(); return; }
+    if (!this.selSoldiers().length) { this.addText(this.hero.x, this.hero.y - 26, "Select soldiers first", "#ff8a70", 11); sfx.error(); return; }
+    this.armed = "attack";
+    this.addText(this.hero.x, this.hero.y - 26, "Attack-move: click ground", "#ff8a70", 11);
+    sfx.click();
+  }
+  private issueAttackMove(wx: number, wy: number) {
+    const s = this.selSoldiers();
+    this.armed = null;
+    if (!s.length) return;
+    s.forEach((u, i) => {
+      const off = this.formOff(i, s.length);
+      this.setOrder(u, "attackmove", { x: clamp(wx + off.x, 20, WORLD_W - 20), y: clamp(wy + off.y, 20, WORLD_H - 20) });
+    });
+    this.burst(wx, wy, 10, "#c23b2e", "spark");
+    this.parts.push({ x: wx, y: wy, vx: 0, vy: 0, life: 0.4, max: 0.4, size: 34, color: "#c23b2e", kind: "ring" });
+    sfx.horn();
+  }
 
+  // ================= hero skills =================
   warCry() {
     if (this.cryCd > 0 || this.hero.dead) { sfx.error(); return; }
-    this.cryCd = CRY_CD;
-    this.hero.buffT = CRY_DUR;
+    this.cryCd = SKILLS.cry.cd;
+    this.hero.buffT = SKILLS.cry.dur;
     let n = 0;
     for (const u of this.units) {
-      if (u.side === 0 && !u.dead && u.type !== "villager" && u.id !== this.hero.id && dist2(u.x, u.y, this.hero.x, this.hero.y) < CRY_RADIUS * CRY_RADIUS) {
-        u.buffT = CRY_DUR; n++;
+      if (u.side === 0 && !u.dead && u.type !== "villager" && u.id !== this.hero.id && dist2(u.x, u.y, this.hero.x, this.hero.y) < SKILLS.cry.radius * SKILLS.cry.radius) {
+        u.buffT = SKILLS.cry.dur; n++;
       }
     }
-    this.parts.push({ x: this.hero.x, y: this.hero.y, vx: 0, vy: 0, life: 0.7, max: 0.7, size: CRY_RADIUS, color: "#f6d488", kind: "ring" });
+    this.parts.push({ x: this.hero.x, y: this.hero.y, vx: 0, vy: 0, life: 0.7, max: 0.7, size: SKILLS.cry.radius, color: "#f6d488", kind: "ring" });
     this.burst(this.hero.x, this.hero.y, 26, "#f6d488", "spark");
     this.addText(this.hero.x, this.hero.y - 30, "WAR CRY!", "#f6d488", 16);
     this.shake = Math.max(this.shake, 5);
     sfx.cry();
     if (n) this.banner("WAR CRY", `${n} soldiers surge with fury.`, "good");
   }
+  cleave() {
+    if (this.cleaveCd > 0 || this.hero.dead || this.state !== "running") { if (this.state === "running") sfx.error(); return; }
+    const h = this.hero;
+    this.cleaveCd = SKILLS.cleave.cd;
+    let hit = 0;
+    for (const u of this.units) {
+      if (u.side !== 1 || u.dead) continue;
+      if (dist2(u.x, u.y, h.x, h.y) > SKILLS.cleave.radius * SKILLS.cleave.radius) continue;
+      if (angDiff(Math.atan2(u.y - h.y, u.x - h.x), h.dir) > SKILLS.cleave.arc) continue;
+      this.damageUnit(u, h.dmg * SKILLS.cleave.mult, h);
+      hit++;
+    }
+    this.parts.push({ x: h.x + Math.cos(h.dir) * 30, y: h.y + Math.sin(h.dir) * 30, vx: h.dir, vy: 0, life: 0.22, max: 0.22, size: SKILLS.cleave.radius + 30, color: "#fff3d8", kind: "slash" });
+    this.parts.push({ x: h.x, y: h.y, vx: 0, vy: 0, life: 0.4, max: 0.4, size: SKILLS.cleave.radius, color: "#f6d488", kind: "ring" });
+    this.burst(h.x + Math.cos(h.dir) * 34, h.y + Math.sin(h.dir) * 34, 14, "#f6d488", "spark");
+    this.shake = Math.max(this.shake, 5);
+    sfx.cleave();
+    if (hit) this.addText(h.x, h.y - 32, `CLEAVE ×${hit}`, "#f6d488", 14);
+  }
+  surge() {
+    if (this.surgeCd > 0 || this.hero.dead || this.state !== "running") { if (this.state === "running") sfx.error(); return; }
+    const h = this.hero;
+    this.surgeCd = SKILLS.surge.cd;
+    const amt = SKILLS.surge.heal + h.level * 3;
+    let n = 0;
+    for (const u of this.units) {
+      if (u.side !== 0 || u.dead) continue;
+      if (dist2(u.x, u.y, h.x, h.y) > SKILLS.surge.radius * SKILLS.surge.radius) continue;
+      if (u.hp >= u.maxHp) continue;
+      u.hp = Math.min(u.maxHp, u.hp + amt);
+      this.addText(u.x, u.y - u.r - 10, `+${amt}`, "#8fd46a", 11);
+      n++;
+    }
+    this.parts.push({ x: h.x, y: h.y, vx: 0, vy: 0, life: 0.7, max: 0.7, size: SKILLS.surge.radius, color: "#8fd46a", kind: "ring" });
+    this.burst(h.x, h.y, 20, "#8fd46a", "spark");
+    sfx.heal();
+    if (n) this.addText(h.x, h.y - 32, `RALLY ×${n}`, "#8fd46a", 13);
+  }
 
-  // ================= building / training =================
+  // ================= building / training / research =================
   setPlacement(type: BuildingType) {
+    const def = BUILDINGS[type];
+    if (def.needsAge > this.age) {
+      this.banner("Locked", `${def.name} requires the ${AGES[def.needsAge - 1].name}.`, "bad");
+      sfx.error();
+      return;
+    }
     this.placement = type;
     this.selUnits = []; this.selBld = null;
     this.placeX = Math.round(this.cam.x / 8) * 8;
@@ -557,6 +769,7 @@ export class Game {
   }
   private canPlace(type: BuildingType, x: number, y: number): boolean {
     const d = BUILDINGS[type];
+    if (d.needsAge > this.age) return false;
     if (x - d.w / 2 < 30 || x + d.w / 2 > WORLD_W - 30 || y - d.h / 2 < 30 || y + d.h / 2 > WORLD_H - 30) return false;
     for (const b of this.buildings) {
       if (Math.abs(x - b.x) < (d.w + b.w) / 2 + 10 && Math.abs(y - b.y) < (d.h + b.h) / 2 + 10) return false;
@@ -572,6 +785,7 @@ export class Game {
     const type = this.placement;
     if (!type) return;
     const d = BUILDINGS[type];
+    if (d.needsAge > this.age) { this.addText(this.placeX, this.placeY, `Requires ${AGES[d.needsAge - 1].name}`, "#e06048", 13); sfx.error(); return; }
     if (!this.canPlace(type, this.placeX, this.placeY)) { sfx.error(); return; }
     if (!this.pay(d.cost)) { this.addText(this.placeX, this.placeY, "Need resources", "#e06048", 13); sfx.error(); return; }
     const b = this.addBuilding(type, this.placeX, this.placeY, 0, false);
@@ -629,17 +843,65 @@ export class Game {
     sfx.click();
   }
 
+  upgradeAge() {
+    const next = AGES[this.age];
+    if (!next || !next.cost) return;
+    if (this.wave < next.needWave) { this.banner("Not Yet", `Survive wave ${next.needWave} to reach the ${next.name}.`, "bad"); sfx.error(); return; }
+    if (!this.pay(next.cost)) { this.banner("Not Enough Treasure", "The heralds demand more gold and stone.", "bad"); sfx.error(); return; }
+    this.age++;
+    for (const u of this.units) {
+      if (u.side !== 0 || u.dead || u.type === "villager") continue;
+      u.dmg = Math.max(1, Math.round(u.dmg * (1 + AGE_DMG)));
+      const om = u.maxHp;
+      u.maxHp = Math.round(om * (1 + AGE_HP));
+      u.hp = Math.min(u.maxHp, u.hp + (u.maxHp - om));
+    }
+    this.parts.push({ x: this.keep.x, y: this.keep.y, vx: 0, vy: 0, life: 1, max: 1, size: 320, color: "#f6d488", kind: "ring" });
+    this.burst(this.keep.x, this.keep.y - 30, 40, "#f6d488", "spark");
+    this.banner(`The ${next.name} Dawns`, "Troops grow mightier. Stables & towers unlocked!" , "good");
+    this.shake = Math.max(this.shake, 5);
+    sfx.ageUp();
+  }
+
+  research(kind: ResearchKind) {
+    const smith = this.buildings.some((b) => b.type === "blacksmith" && b.built && b.side === 0);
+    if (!smith) { this.banner("No Blacksmith", "Build a blacksmith to forge upgrades.", "bad"); sfx.error(); return; }
+    const tier = kind === "weapon" ? this.weaponT : this.armorT;
+    if (tier >= RESEARCH_MAX) { sfx.error(); return; }
+    const def = RESEARCH[kind];
+    if (!this.pay(def.costs[tier])) { sfx.error(); return; }
+    const ratio = (1 + def.per * (tier + 1)) / (1 + def.per * tier);
+    if (kind === "weapon") this.weaponT++;
+    else this.armorT++;
+    for (const u of this.units) {
+      if (u.side !== 0 || u.dead || u.type === "villager") continue;
+      if (kind === "weapon") u.dmg = Math.max(1, Math.round(u.dmg * ratio));
+      else {
+        const om = u.maxHp;
+        u.maxHp = Math.round(om * ratio);
+        u.hp = Math.min(u.maxHp, Math.round(u.hp * ratio));
+      }
+    }
+    const b = this.buildings.find((x) => x.type === "blacksmith" && x.side === 0);
+    if (b) {
+      this.burst(b.x, b.y - 10, 18, "#f6a83e", "spark");
+      this.burst(b.x, b.y - 16, 6, "#6a6258", "smoke");
+    }
+    this.banner(`${def.name} ${"I".repeat(tier + 1)}`, kind === "weapon" ? "Every blade in the realm bites deeper. +7% damage." : "Every shield holds truer. +8% health.", "good");
+    sfx.forge();
+  }
+
   // ================= fx helpers =================
   burst(x: number, y: number, n: number, color: string, kind: Particle["kind"]) {
     for (let i = 0; i < n; i++) {
       const a = rnd(0, Math.PI * 2), sp = rnd(20, kind === "smoke" ? 40 : 130);
       this.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - (kind === "smoke" ? 30 : 0), life: rnd(0.25, 0.6), max: 0.6, size: rnd(1.5, kind === "smoke" ? 7 : 3.5), color, kind });
     }
-    if (this.parts.length > 450) this.parts.splice(0, this.parts.length - 450);
+    if (this.parts.length > 500) this.parts.splice(0, this.parts.length - 500);
   }
   addText(x: number, y: number, text: string, color: string, size = 12) {
     this.texts.push({ x: x + rnd(-6, 6), y, text, color, life: 0.9, max: 0.9, size });
-    if (this.texts.length > 90) this.texts.shift();
+    if (this.texts.length > 100) this.texts.shift();
   }
 
   // ================= combat =================
@@ -687,6 +949,13 @@ export class Game {
     const def = UNITS[victim.type];
     if (victim.side === 1) {
       this.kills++;
+      this.streakK++;
+      this.streakT = 2.5;
+      const st = STREAKS.find((s) => s.n === this.streakK);
+      if (st && this.streakK > this.lastStreak) {
+        this.lastStreak = this.streakK;
+        this.banner(st.text, `${this.streakK} raiders slain in quick succession.`, "good");
+      }
       if (def.bounty > 0) {
         this.res.gold += def.bounty;
         this.addText(victim.x, victim.y - 16, `+${def.bounty} gold`, "#f6d488", 12);
@@ -770,7 +1039,9 @@ export class Game {
     this.phase = "prep";
     this.day = this.wave + 1;
     this.phaseT = PREP; this.phaseTotal = PREP;
-    this.banner(`Wave ${this.wave} Repelled`, `+${bonus} gold plundered. Day ${this.day} dawns.`, "good");
+    const next = AGES[this.age];
+    const ageHint = next && next.cost && this.wave + 1 >= next.needWave && this.age < AGES.length ? ` The ${next.name} awaits at your keep!` : "";
+    this.banner(`Wave ${this.wave} Repelled`, `+${bonus} gold plundered. Day ${this.day} dawns.${ageHint}`, "good");
     sfx.hornGood();
   }
   private gainXpWave() {
@@ -791,7 +1062,6 @@ export class Game {
     } else if (this.state === "menu") {
       this.cam.x = WORLD_W / 2 + Math.sin(this.time * 0.07) * 260;
       this.cam.y = WORLD_H / 2 + Math.cos(this.time * 0.05) * 140;
-      this.updateParticles(dt);
     }
     if (this.state !== "running") this.updateParticles(dt);
     drawWorld(this);
@@ -803,10 +1073,10 @@ export class Game {
 
   private updateCamera(dt: number) {
     const sp = 620 / this.cam.zoom * dt;
-    if (this.keys.has("w") || this.keys.has("arrowup")) this.cam.y -= sp;
-    if (this.keys.has("s") || this.keys.has("arrowdown")) this.cam.y += sp;
-    if (this.keys.has("a") || this.keys.has("arrowleft")) this.cam.x -= sp;
-    if (this.keys.has("d") || this.keys.has("arrowright")) this.cam.x += sp;
+    if (this.keys.has("arrowup")) this.cam.y -= sp;
+    if (this.keys.has("arrowdown")) this.cam.y += sp;
+    if (this.keys.has("arrowleft")) this.cam.x -= sp;
+    if (this.keys.has("arrowright")) this.cam.x += sp;
     const edge = 26;
     if (this.mouse.inside) {
       if (this.mouse.x < edge) this.cam.x -= sp;
@@ -839,6 +1109,9 @@ export class Game {
     }
 
     if (this.cryCd > 0) this.cryCd = Math.max(0, this.cryCd - dt);
+    if (this.cleaveCd > 0) this.cleaveCd = Math.max(0, this.cleaveCd - dt);
+    if (this.surgeCd > 0) this.surgeCd = Math.max(0, this.surgeCd - dt);
+    if (this.streakT > 0) { this.streakT -= dt; if (this.streakT <= 0) { this.streakK = 0; this.lastStreak = 0; } }
 
     // hero regen
     if (!this.hero.dead && this.hero.hp < this.hero.maxHp) this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + 2.5 * dt);
@@ -903,6 +1176,9 @@ export class Game {
       if (b.type === "house" && Math.random() < dt * 0.45) {
         this.parts.push({ x: b.x + 15, y: b.y - 24, vx: rnd(-4, 4), vy: -17, life: 1.7, max: 1.7, size: rnd(4, 6), color: "#b8b0a2", kind: "smoke" });
       }
+      if (b.type === "blacksmith" && Math.random() < dt * 3) {
+        this.parts.push({ x: b.x - 14, y: b.y - 6, vx: rnd(-14, 14), vy: rnd(-80, -30), life: 0.5, max: 0.5, size: rnd(1.2, 2.6), color: Math.random() < 0.5 ? "#f6a83e" : "#ffd27a", kind: "spark" });
+      }
       const frac = b.hp / b.maxHp;
       if (frac < 0.45) {
         if (Math.random() < dt * 8) this.parts.push({ x: b.x + rnd(-b.w / 3, b.w / 3), y: b.y + rnd(-b.h / 3, 0), vx: rnd(-6, 6), vy: -26, life: 1.3, max: 1.3, size: rnd(5, 10), color: "#4a4642", kind: "smoke" });
@@ -939,7 +1215,7 @@ export class Game {
         }
         if (best) {
           b.atkT = TOWER.atkCd;
-          this.fireArrow(b.x, b.y - 20, best.id, null, TOWER.dmg, 0);
+          this.fireArrow(b.x, b.y - 20, best.id, null, TOWER.dmg * (1 + AGE_TOWER * (this.age - 1)), 0);
         } else b.atkT = 0.15;
       }
     }
@@ -983,6 +1259,12 @@ export class Game {
     else if (u.type === "villager") this.updateVillager(u, dt);
     else this.updateSoldier(u, dt);
 
+    // knight lance charge builds while riding
+    if (u.type === "knight") {
+      if (u.hasMove) u.chargeT = Math.min(1, u.chargeT + dt * 1.3);
+      else u.chargeT = Math.max(0, u.chargeT - dt * 3);
+    }
+
     // movement integration
     if (u.hasMove) {
       const dx = u.mx - u.x, dy = u.my - u.y;
@@ -990,8 +1272,12 @@ export class Game {
       const spd = u.speed * (u.buffT > 0 ? 1.35 : 1);
       if (d <= Math.max(6, spd * dt)) {
         u.x = u.mx; u.y = u.my; u.hasMove = false;
-        if (u.order === "move") u.order = u.side === 1 ? null : u.order === "move" ? null : u.order;
-        if (u.side === 1 && u.order === null) { /* raiders arrive: roam */ }
+        if (u.order === "move") {
+          if (u.waypoints.length) {
+            const n = u.waypoints.shift()!;
+            u.mx = n.x; u.my = n.y; u.hasMove = true;
+          } else u.order = null;
+        }
       } else {
         u.x += (dx / d) * spd * dt;
         u.y += (dy / d) * spd * dt;
@@ -1073,6 +1359,32 @@ export class Game {
         else {
           const b = this.nearestEnemyBuilding(u.x, u.y, 1);
           if (b) u.tgtBld = b.id;
+        }
+      }
+    } else if (order === "attackmove") {
+      u.aiT -= dt;
+      if (u.aiT <= 0) {
+        u.aiT = 0.25;
+        if (u.tgtUnit === null) {
+          const e = this.nearestEnemyUnit(u.x, u.y, 260);
+          if (e) u.tgtUnit = e.id;
+        }
+      }
+      if (u.tgtUnit === null && !u.hasMove && dist2(u.x, u.y, u.mx, u.my) < 24 * 24) u.order = "hold";
+    } else if (order === "patrol") {
+      if (!u.patrol.length) { u.order = null; }
+      else if (u.tgtUnit === null && u.tgtBld === null) {
+        const p = u.patrol[u.patrolIdx % u.patrol.length];
+        if (dist2(u.x, u.y, p.x, p.y) < 18 * 18 && !u.hasMove) u.patrolIdx = (u.patrolIdx + 1) % u.patrol.length;
+        const q = u.patrol[u.patrolIdx % u.patrol.length];
+        u.mx = q.x; u.my = q.y; u.hasMove = true;
+      }
+      u.aiT -= dt;
+      if (u.aiT <= 0) {
+        u.aiT = 0.25;
+        if (u.tgtUnit === null) {
+          const e = this.nearestEnemyUnit(u.x, u.y, 220);
+          if (e) { u.tgtUnit = e.id; u.hasMove = false; }
         }
       }
     } else {
@@ -1208,7 +1520,14 @@ export class Game {
       u.dir = Math.atan2(dy, dx);
       if (u.atkT <= 0) {
         u.atkT = u.atkCd / (u.buffT > 0 ? 1.3 : 1);
-        const dmg = u.dmg * (u.buffT > 0 ? 1.5 : 1);
+        let dmg = u.dmg * (u.buffT > 0 ? 1.5 : 1);
+        // lance charge: knights strike harder after a run-up
+        if (u.type === "knight" && u.chargeT > 0.45 && target) {
+          dmg *= 1 + 0.9 * u.chargeT;
+          this.addText(u.x, u.y - 26, "LANCE CHARGE!", "#f6d488", 13);
+          this.burst(tx, ty, 10, "#f6d488", "spark");
+          u.chargeT = 0;
+        }
         if (isRanged) this.fireArrow(u.x + Math.cos(u.dir) * 10, u.y + Math.sin(u.dir) * 10, target ? target.id : null, targetB ? targetB.id : null, dmg, u.side);
         else {
           if (target) this.damageUnit(target, dmg, u);
@@ -1293,6 +1612,8 @@ export class Game {
       else if (u.order === "follow") status = "Following you";
       else if (u.order === "hold") status = "Holding position";
       else if (u.order === "charge") status = "Charging!";
+      else if (u.order === "attackmove") status = "Attack-moving";
+      else if (u.order === "patrol") status = "Patrolling";
       else if (u.tgtUnit !== null || u.tgtBld !== null) status = "In battle";
       else if (u.hasMove) status = "Moving";
       if (u.type === "hero") status = `${titleFor(u.level)} · ${status}`;
@@ -1305,6 +1626,12 @@ export class Game {
 
     const armyCount = this.units.filter((u) => u.side === 0 && !u.dead && u.type !== "villager").length;
     const enemiesLeft = this.units.filter((u) => u.side === 1 && !u.dead).length + this.pending.length;
+    const nextAge = AGES[this.age];
+    const preview = this.phase === "prep" && this.wave < TOTAL_WAVES
+      ? (Object.entries(waveComp(this.wave + 1)) as [UnitType, number][])
+          .filter(([, c]) => c > 0)
+          .map(([t, c]) => ({ name: UNITS[t].name, count: Math.max(1, Math.round(c * DIFFS[this.diff].count)) }))
+      : [];
     return {
       state: this.state, result: this.result,
       res: { ...this.res },
@@ -1316,13 +1643,25 @@ export class Game {
       hero: {
         hp: Math.max(0, Math.round(this.hero.hp)), maxHp: this.hero.maxHp,
         level: this.hero.level, xp: Math.round(this.hero.xp), xpNeed: this.hero.xpNeed,
-        title: titleFor(this.hero.level), cryCd: this.cryCd, cryCdMax: CRY_CD, buffT: this.hero.buffT,
+        title: titleFor(this.hero.level), cryCd: this.cryCd, cryCdMax: SKILLS.cry.cd, buffT: this.hero.buffT,
       },
       sel,
       placement: this.placement,
       msgs: [...this.msgs],
       muted: sfx.muted,
       diffLabel: DIFFS[this.diff].label,
+      formation: this.formation,
+      armed: !!this.armed,
+      age: this.age,
+      ageName: AGES[this.age - 1].name,
+      ageUp: nextAge && nextAge.cost ? { cost: nextAge.cost, needWave: nextAge.needWave } : null,
+      weaponT: this.weaponT, armorT: this.armorT,
+      skills: {
+        cry: { cd: this.cryCd, max: SKILLS.cry.cd },
+        cleave: { cd: this.cleaveCd, max: SKILLS.cleave.cd },
+        surge: { cd: this.surgeCd, max: SKILLS.surge.cd },
+      },
+      preview,
     };
   }
 

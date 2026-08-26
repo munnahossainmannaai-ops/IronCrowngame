@@ -81,6 +81,10 @@ class Sfx {
   arrow() { this.noise(0.12, 0.22, 4200, 1.5, 0, "highpass"); }
   hit() { this.noise(0.07, 0.35, 700, 1.5); this.tone(140, 0.07, "triangle", 0.18, 80); }
   death() { this.tone(180, 0.25, "sawtooth", 0.14, 55); this.noise(0.2, 0.2, 400, 1); }
+  cleave() { this.tone(340, 0.2, "sawtooth", 0.26, 70); this.tone(90, 0.16, "square", 0.2, 50, 0.02); this.noise(0.18, 0.3, 900, 1); }
+  heal() { this.tone(520, 0.22, "sine", 0.14, 780); this.tone(660, 0.2, "sine", 0.11, 990, 0.09); }
+  forge() { this.tone(240, 0.14, "square", 0.14, 180); this.noise(0.1, 0.22, 2600, 2, 0.03); }
+  ageUp() { this.tone(300, 0.4, "triangle", 0.18, 600); this.tone(450, 0.4, "triangle", 0.15, 900, 0.14); this.tone(600, 0.55, "triangle", 0.14, 1200, 0.28); this.noise(0.5, 0.08, 3000, 0.6, 0, "highpass"); }
   coin() { this.tone(1180, 0.07, "square", 0.09); this.tone(1560, 0.09, "square", 0.07, undefined, 0.05); }
   deposit() { this.tone(880, 0.06, "square", 0.08); this.tone(1174, 0.08, "square", 0.07, undefined, 0.05); }
   horn() {

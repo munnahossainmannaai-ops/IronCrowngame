@@ -404,6 +404,7 @@ function bldSprite(t: BuildingType): HTMLCanvasElement {
       case "range": bRange(c); break;
       case "stable": bStable(c); break;
       case "tower": bTower(c); break;
+      case "blacksmith": bBlacksmith(c); break;
     }
     c.restore();
   });
@@ -565,6 +566,36 @@ function bTower(c: CanvasRenderingContext2D) {
   ln(c, 0, -104, 0, -82, 2, "#503a22");
   el(c, 0, -105, 1.5, 1.5, "#e0aa3e");
 }
+function bBlacksmith(c: CanvasRenderingContext2D) {
+  el(c, 0, 2, 50, 16, "rgba(16,20,10,0.3)");
+  // stone base + timber walls
+  stones(c, -42, -26, 84, 26, "#7c7365", "#685f52", "#8f8578");
+  rc(c, -42, -62, 84, 36, "#5d4226");
+  for (let i = 1; i < 5; i++) ln(c, -42, -62 + i * 7.4, 42, -62 + i * 7.4, 1, "#4c3418");
+  ln(c, -42, -62, -42, 0, 3, "#3c2a16"); ln(c, 42, -62, 42, 0, 3, "#3c2a16");
+  // big roof
+  thatch(c, -52, -62, 52, -62, 0, -96, "#4a4038", "#38302a");
+  // chimney
+  stones(c, 20, -118, 15, 30, "#8f8578", "#7c7365", "#a89e8e");
+  rc(c, 18, -122, 19, 5, "#6b6255");
+  // forge mouth (front-left)
+  rc(c, -36, -30, 24, 30, "#241a10");
+  el(c, -24, -8, 9, 5, "#c23b2e");
+  el(c, -24, -9, 6, 4, "#e08030");
+  el(c, -24, -10, 3.4, 2.6, "#ffd27a");
+  // door
+  rc(c, 6, -30, 20, 30, "#4a3420");
+  ln(c, 6, -15, 26, -15, 1.4, "#33251a");
+  el(c, 22, -14, 1.4, 1.4, "#c9a86a");
+  // anvil out front
+  rc(c, -10, -4, 20, 4, "#3d3f45");
+  rc(c, -6, -10, 12, 6, "#4c4f57");
+  ln(c, -12, -10, 12, -10, 2.4, "#5c5f68");
+  el(c, -13, -10, 3, 2, "#5c5f68");
+  // barrel of coal
+  el(c, 32, -6, 8, 8, "#4c3418");
+  el(c, 32, -9, 6, 3.4, "#241a10");
+}
 
 // ================= dynamic flourishes =================
 function pennant(c: CanvasRenderingContext2D, x: number, y: number, color: string, T: number, seed: number, len = 14) {
@@ -682,6 +713,34 @@ export function drawWorld(g: Game) {
   }
   ds.sort((a, b) => a.y - b.y);
   for (const d of ds) d.f();
+
+  // command routes for the selected soldiers
+  if (g.selUnits.length) {
+    const selSet = new Set(g.selUnits);
+    for (const u of g.units) {
+      if (u.dead || !selSet.has(u.id)) continue;
+      if (u.order === "patrol" && u.patrol.length > 0) {
+        c.strokeStyle = "rgba(159,212,232,0.55)";
+        c.lineWidth = 1.4; c.setLineDash([7, 6]);
+        c.beginPath(); c.moveTo(u.x, u.y);
+        for (const p of u.patrol) c.lineTo(p.x, p.y);
+        c.closePath(); c.stroke(); c.setLineDash([]);
+        for (const p of u.patrol) {
+          c.fillStyle = "rgba(159,212,232,0.9)";
+          c.save(); c.translate(p.x, p.y - 6); c.rotate(Math.PI / 4); c.fillRect(-3, -3, 6, 6); c.restore();
+        }
+      } else if (u.waypoints.length) {
+        c.strokeStyle = "rgba(246,212,136,0.45)";
+        c.lineWidth = 1.4; c.setLineDash([6, 6]);
+        c.beginPath(); c.moveTo(u.x, u.y);
+        for (const p of u.waypoints) c.lineTo(p.x, p.y);
+        c.stroke(); c.setLineDash([]);
+        const last = u.waypoints[u.waypoints.length - 1];
+        ln(c, last.x, last.y - 15, last.x, last.y, 1.6, "#8a6a3a");
+        pennant(c, last.x, last.y - 15, "#f6d488", T, u.id, 10);
+      }
+    }
+  }
 
   drawProjectiles(g);
   drawParticles(g);
@@ -878,6 +937,17 @@ function drawBuilding(g: Game, b: Building) {
   if (flags) for (let i = 0; i < flags.length; i++) pennant(c, b.x + flags[i][0], b.y + b.h / 2 + flags[i][1], flags[i][2], T, b.id + i);
   const torches = TORCHES[b.type];
   if (torches) for (let i = 0; i < torches.length; i++) torch(c, b.x + torches[i][0], b.y + b.h / 2 + torches[i][1], T, b.id * 3 + i);
+
+  // forge glow
+  if (b.type === "blacksmith") {
+    const fx = b.x - 24, fy = b.y + b.h / 2 - 10;
+    const fl = 0.4 + 0.2 * Math.sin(T * 13 + b.id) + 0.1 * Math.sin(T * 29 + b.id * 2);
+    const gr = c.createRadialGradient(fx, fy, 2, fx, fy, 34);
+    gr.addColorStop(0, `rgba(255,170,60,${fl})`);
+    gr.addColorStop(1, "rgba(255,120,30,0)");
+    c.fillStyle = gr;
+    c.beginPath(); c.arc(fx, fy, 34, 0, TAU); c.fill();
+  }
 
   // burning glow
   const frac = b.hp / b.maxHp;

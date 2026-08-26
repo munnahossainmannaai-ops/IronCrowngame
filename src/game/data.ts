@@ -25,6 +25,7 @@ export type BuildingType =
   | "farm"
   | "barracks"
   | "range"
+  | "blacksmith"
   | "stable"
   | "tower";
 
@@ -69,19 +70,21 @@ export interface BuildingDef {
   pop: number;
   desc: string;
   trains: UnitType[];
+  needsAge: number;
 }
 
 export const BUILDINGS: Record<BuildingType, BuildingDef> = {
-  keep: { name: "Keep", w: 128, h: 118, hp: 1600, cost: {}, buildTime: 0, pop: 10, desc: "Heart of your realm. Trains villagers, stores resources.", trains: ["villager"] },
-  house: { name: "House", w: 62, h: 60, hp: 300, cost: { wood: 60 }, buildTime: 8, pop: 5, desc: "+5 population capacity.", trains: [] },
-  farm: { name: "Farm", w: 88, h: 84, hp: 220, cost: { wood: 40 }, buildTime: 6, pop: 0, desc: "Send a villager to work it for a steady food supply.", trains: [] },
-  barracks: { name: "Barracks", w: 96, h: 84, hp: 520, cost: { wood: 100 }, buildTime: 12, pop: 0, desc: "Trains Men-at-Arms.", trains: ["militia"] },
-  range: { name: "Archery Range", w: 92, h: 84, hp: 460, cost: { wood: 90, gold: 30 }, buildTime: 12, pop: 0, desc: "Trains Longbowmen.", trains: ["archer"] },
-  stable: { name: "Stable", w: 100, h: 88, hp: 560, cost: { wood: 140, gold: 60 }, buildTime: 15, pop: 0, desc: "Trains Knights.", trains: ["knight"] },
-  tower: { name: "Arrow Tower", w: 54, h: 54, hp: 430, cost: { wood: 80, stone: 50 }, buildTime: 10, pop: 0, desc: "Rains arrows on raiders. Needs stone.", trains: [] },
+  keep: { name: "Keep", w: 128, h: 118, hp: 1600, cost: {}, buildTime: 0, pop: 10, desc: "Heart of your realm. Trains villagers, stores resources.", trains: ["villager"], needsAge: 1 },
+  house: { name: "House", w: 62, h: 60, hp: 300, cost: { wood: 60 }, buildTime: 8, pop: 5, desc: "+5 population capacity.", trains: [], needsAge: 1 },
+  farm: { name: "Farm", w: 88, h: 84, hp: 220, cost: { wood: 40 }, buildTime: 6, pop: 0, desc: "Send a villager to work it for a steady food supply.", trains: [], needsAge: 1 },
+  barracks: { name: "Barracks", w: 96, h: 84, hp: 520, cost: { wood: 100 }, buildTime: 12, pop: 0, desc: "Trains Men-at-Arms.", trains: ["militia"], needsAge: 1 },
+  range: { name: "Archery Range", w: 92, h: 84, hp: 460, cost: { wood: 90, gold: 30 }, buildTime: 12, pop: 0, desc: "Trains Longbowmen.", trains: ["archer"], needsAge: 1 },
+  blacksmith: { name: "Blacksmith", w: 84, h: 78, hp: 480, cost: { wood: 90, stone: 40 }, buildTime: 12, pop: 0, desc: "Forges weapon & armor upgrades for your whole army.", trains: [], needsAge: 1 },
+  stable: { name: "Stable", w: 100, h: 88, hp: 560, cost: { wood: 140, gold: 60 }, buildTime: 15, pop: 0, desc: "Trains Knights. Requires the Feudal Age.", trains: ["knight"], needsAge: 2 },
+  tower: { name: "Arrow Tower", w: 54, h: 54, hp: 430, cost: { wood: 80, stone: 50 }, buildTime: 10, pop: 0, desc: "Rains arrows on raiders. Requires the Feudal Age.", trains: [], needsAge: 2 },
 };
 
-export const BUILD_ORDER: BuildingType[] = ["house", "farm", "barracks", "range", "stable", "tower"];
+export const BUILD_ORDER: BuildingType[] = ["house", "farm", "barracks", "range", "blacksmith", "stable", "tower"];
 
 export const TOWER = { range: 240, dmg: 12, atkCd: 1.1 };
 
@@ -108,6 +111,7 @@ export const WAVE_NAMES = [
 
 export function waveComp(n: number): Partial<Record<UnitType, number>> {
   const c: Partial<Record<UnitType, number>> = {};
+  if (n < 1 || n > TOTAL_WAVES) return c;
   c.bandit = 3 + n;
   if (n >= 2) c.poacher = 1 + Math.floor(n * 0.7);
   if (n >= 3) c.marauder = Math.floor(n * 0.7);
@@ -132,3 +136,43 @@ export const WATER: { x: number; y: number; r: number }[] = [
   { x: 2080, y: 320, r: 165 },
   { x: 300, y: 1230, r: 120 },
 ];
+
+// ---------- progression: Ages & research ----------
+export type Formation = "blob" | "line" | "wedge" | "circle";
+export const FORMATIONS: { key: Formation; name: string; hotkey: string; blurb: string }[] = [
+  { key: "blob", name: "Mob", hotkey: "", blurb: "Loose grid" },
+  { key: "line", name: "Line", hotkey: "F4", blurb: "Shield wall" },
+  { key: "wedge", name: "Wedge", hotkey: "F5", blurb: "Boar's snout" },
+  { key: "circle", name: "Circle", hotkey: "F6", blurb: "Hedgehog" },
+];
+
+export interface AgeDef { name: string; needWave: number; cost: Partial<Record<Res, number>> | null }
+export const AGES: AgeDef[] = [
+  { name: "Dark Age", needWave: 1, cost: null },
+  { name: "Feudal Age", needWave: 3, cost: { gold: 300, stone: 150 } },
+  { name: "Castle Age", needWave: 6, cost: { gold: 500, stone: 250 } },
+];
+export const AGE_DMG = 0.1; // +10% damage per age
+export const AGE_HP = 0.12; // +12% hp per age
+export const AGE_TOWER = 0.25; // +25% tower dmg per age above I
+
+export type ResearchKind = "weapon" | "armor";
+export const RESEARCH_MAX = 3;
+export const RESEARCH: Record<ResearchKind, { name: string; per: number; costs: Partial<Record<Res, number>>[] }> = {
+  weapon: {
+    name: "Forged Weapons",
+    per: 0.07,
+    costs: [{ gold: 120 }, { gold: 220 }, { gold: 360 }],
+  },
+  armor: {
+    name: "Tempered Armor",
+    per: 0.08,
+    costs: [{ gold: 100, stone: 40 }, { gold: 200, stone: 80 }, { gold: 340, stone: 120 }],
+  },
+};
+
+export const SKILLS = {
+  cry: { cd: 25, dur: 8, radius: 230 },
+  cleave: { cd: 6, radius: 96, arc: 1.15, mult: 1.7 },
+  surge: { cd: 12, radius: 175, heal: 30 },
+};
