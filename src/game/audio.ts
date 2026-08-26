@@ -116,6 +116,47 @@ class Sfx {
     const notes = [330, 262, 208, 156, 110];
     notes.forEach((n, i) => this.tone(n, 0.4, "sawtooth", 0.14, n * 0.92, i * 0.22));
   }
+
+  // ---------- ambient soundtrack ----------
+  private droneNodes: OscillatorNode[] = [];
+  private musicTimer: number | null = null;
+  private mStep = 0;
+
+  startMusic() {
+    this.ensure();
+    if (!this.ctx || !this.master || this.musicTimer !== null) return;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = "lowpass"; lp.frequency.value = 250;
+    const dg = this.ctx.createGain(); dg.gain.value = 0.17;
+    lp.connect(dg); dg.connect(this.master);
+    const layers: [number, number][] = [[55, -5], [82.41, 4], [110, -2]];
+    for (const [f, det] of layers) {
+      const o = this.ctx.createOscillator();
+      o.type = "sawtooth"; o.frequency.value = f; o.detune.value = det;
+      o.connect(lp); o.start();
+      this.droneNodes.push(o);
+    }
+    this.mStep = 0;
+    this.musicTimer = window.setInterval(() => this.musicTick(), 400);
+  }
+
+  private musicTick() {
+    if (!this.ctx || !this.master) return;
+    this.mStep++;
+    const scale = [220, 261.6, 293.7, 329.6, 392, 440];
+    if (this.mStep % 4 === 0) {
+      const n = scale[Math.floor(Math.random() * scale.length)] * (Math.random() < 0.28 ? 2 : 1);
+      this.tone(n, 1.5, "triangle", 0.05, n * 0.994);
+    }
+    if (this.mStep % 12 === 0) this.tone(164.8, 1.1, "triangle", 0.035, 164.2);
+    if (this.mStep % 40 === 0) this.tone(146.8, 2.2, "sawtooth", 0.028, 131);
+  }
+
+  stopMusic() {
+    if (this.musicTimer !== null) { clearInterval(this.musicTimer); this.musicTimer = null; }
+    for (const o of this.droneNodes) { try { o.stop(); } catch { /* noop */ } }
+    this.droneNodes = [];
+  }
 }
 
 export const sfx = new Sfx();

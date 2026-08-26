@@ -64,7 +64,7 @@ export interface SelInfo {
 }
 
 export interface HudSnapshot {
-  state: GameState; result: "victory" | "defeat" | null;
+  state: GameState; result: "victory" | "defeat" | "tutorial" | null;
   res: Record<Res, number>;
   popUsed: number; popCap: number;
   day: number; wave: number; totalWaves: number;
@@ -84,9 +84,12 @@ export interface HudSnapshot {
   weaponT: number; armorT: number;
   skills: { cry: { cd: number; max: number }; cleave: { cd: number; max: number }; surge: { cd: number; max: number } };
   preview: { name: string; count: number }[];
+  tutorial: { step: number; total: number; title: string; text: string; progress: { cur: number; max: number; label: string } | null } | null;
+  speed: number;
 }
 
 const PREP_FIRST = 75, PREP = 55;
+const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
 const STREAKS: { n: number; text: string }[] = [
   { n: 3, text: "Bloody Work!" },
   { n: 6, text: "They Break Before You!" },
@@ -106,10 +109,10 @@ export class Game {
   mm: HTMLCanvasElement | null = null;
   mmCtx: CanvasRenderingContext2D | null = null;
   onHud: (h: HudSnapshot) => void;
-  onEnd: (result: "victory" | "defeat", stats: { day: number; kills: number; renown: number; buildings: number; reason: "hero" | "keep" | "none" }) => void;
+  onEnd: (result: "victory" | "defeat" | "tutorial", stats: { day: number; kills: number; renown: number; buildings: number; reason: "hero" | "keep" | "none" }) => void;
 
   state: GameState = "menu";
-  result: "victory" | "defeat" | null = null;
+  result: "victory" | "defeat" | "tutorial" | null = null;
   diff: DiffKey = "king";
 
   cam = { x: 760, y: 820, zoom: 1 };
@@ -140,6 +143,13 @@ export class Game {
   formation: Formation = "blob";
   armed: "attack" | null = null;
   groups: Record<string, number[]> = {};
+  speed = 1;
+
+  // ---- tutorial mode ----
+  mode: "normal" | "tutorial" = "normal";
+  tutStep = 0;
+  tutFlags = { follow: false };
+  tutWood = { x: 1010, y: 690 };
 
   selUnits: number[] = [];
   selBld: number | null = null;
@@ -181,6 +191,12 @@ export class Game {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.detach.forEach((f) => f());
+    sfx.stopMusic();
+  }
+
+  setSpeed(s: number) {
+    this.speed = Math.max(1, Math.min(3, Math.round(s)));
+    sfx.click();
   }
 
   /** Minimap canvas mounts with the HUD; attach it when available. */
@@ -317,6 +333,9 @@ export class Game {
     });
     on(window, "keyup", (e: KeyboardEvent) => this.keys.delete(e.key.toLowerCase()));
     on(window, "resize", () => this.resize());
+    on(window, "visibilitychange", () => {
+      if (document.hidden && this.state === "running") this.togglePause();
+    });
   }
 
   private mmJump(e: MouseEvent) {
@@ -359,12 +378,13 @@ export class Game {
   private genWorld() {
     this.units = []; this.buildings = []; this.nodes = []; this.projs = []; this.parts = []; this.texts = [];
     this.pending = []; this.msgs = [];
-    this.res = { food: 220, wood: 160, gold: 120, stone: 60 };
+    this.res = this.mode === "tutorial" ? { food: 150, wood: 60, gold: 120, stone: 0 } : { food: 220, wood: 160, gold: 120, stone: 60 };
     this.wave = 0; this.day = 1; this.phase = "prep"; this.phaseT = PREP_FIRST; this.phaseTotal = PREP_FIRST;
     this.kills = 0; this.renown = 0; this.cryCd = 0; this.cleaveCd = 0; this.surgeCd = 0; this.result = null;
     this.selUnits = []; this.selBld = null; this.placement = null;
     this.age = 1; this.weaponT = 0; this.armorT = 0;
     this.formation = "blob"; this.armed = null; this.groups = {};
+    this.tutStep = 0; this.tutFlags = { follow: false };
     this.streakK = 0; this.streakT = 0; this.lastStreak = 0;
     this.cam = { x: 760, y: 820, zoom: 1 };
 
@@ -402,6 +422,14 @@ export class Game {
         break;
       }
     }
+    // tutorial: mark a nearby forest as the gathering goal
+    let bw: ResNode | null = null, bd = 1e9;
+    for (const n of this.nodes) {
+      if (n.kind !== "tree") continue;
+      const d = Math.abs(Math.hypot(n.x - 760, n.y - 820) - 280);
+      if (d < bd) { bd = d; bw = n; }
+    }
+    if (bw) this.tutWood = { x: bw.x, y: bw.y };
   }
 
   private addCluster(kind: NodeKind, cx: number, cy: number, n: number, spread: number) {
@@ -456,6 +484,9 @@ export class Game {
   // ================= flow control =================
   begin(diff: DiffKey) {
     sfx.ensure();
+    sfx.startMusic();
+    this.mode = "normal";
+    this.speed = 1;
     this.diff = diff;
     this.genWorld();
     this.state = "running";
@@ -657,7 +688,11 @@ export class Game {
   orderFollow() {
     const s = this.selSoldiers();
     s.forEach((u, i) => { u.slot = i; this.setOrder(u, "follow"); });
-    if (s.length) { this.banner("FOLLOW ME", `${s.length} soldiers form up on your banner.`, "info"); sfx.hornGood(); }
+    if (s.length) {
+      this.tutFlags.follow = true;
+      this.banner("FOLLOW ME", `${s.length} soldiers form up on your banner.`, "info");
+      sfx.hornGood();
+    }
   }
   orderHold() {
     const s = this.selSoldiers();
@@ -996,11 +1031,11 @@ export class Game {
     }
   }
 
-  private end(result: "victory" | "defeat", reason: "hero" | "keep" | "none") {
+  private end(result: "victory" | "defeat" | "tutorial", reason: "hero" | "keep" | "none") {
     if (this.state === "over") return;
     this.state = "over";
     this.result = result;
-    if (result === "victory") sfx.victory(); else sfx.defeat();
+    if (result === "defeat") sfx.defeat(); else sfx.victory();
     const buildings = this.buildings.filter((b) => b.side === 0 && b.built).length;
     this.onEnd(result, { day: this.day, kills: this.kills, renown: this.renown, buildings, reason });
   }
@@ -1058,7 +1093,7 @@ export class Game {
 
     if (this.state === "running") {
       this.updateCamera(dt);
-      this.update(dt);
+      this.update(dt * this.speed);
     } else if (this.state === "menu") {
       this.cam.x = WORLD_W / 2 + Math.sin(this.time * 0.07) * 260;
       this.cam.y = WORLD_H / 2 + Math.cos(this.time * 0.05) * 140;
@@ -1090,8 +1125,10 @@ export class Game {
   private update(dt: number) {
     // phase
     if (this.phase === "prep") {
-      this.phaseT -= dt;
-      if (this.phaseT <= 0) this.startRaid();
+      if (this.mode !== "tutorial") {
+        this.phaseT -= dt;
+        if (this.phaseT <= 0) this.startRaid();
+      }
     } else {
       for (let i = this.pending.length - 1; i >= 0; i--) {
         const p = this.pending[i];
@@ -1105,7 +1142,7 @@ export class Game {
           u.hasMove = true;
         }
       }
-      if (this.pending.length === 0 && !this.units.some((u) => u.side === 1 && !u.dead)) this.waveCleared();
+      if (this.mode !== "tutorial" && this.pending.length === 0 && !this.units.some((u) => u.side === 1 && !u.dead)) this.waveCleared();
     }
 
     if (this.cryCd > 0) this.cryCd = Math.max(0, this.cryCd - dt);
@@ -1151,6 +1188,9 @@ export class Game {
       t.life -= dt; t.y -= 26 * dt;
       if (t.life <= 0) this.texts.splice(i, 1);
     }
+
+    // tutorial progression
+    if (this.mode === "tutorial" && this.tutStep < 9 && this.tutDone(this.tutStep)) this.advanceTut();
   }
 
   private updateParticles(dt: number) {
@@ -1585,6 +1625,110 @@ export class Game {
     }
   }
 
+  // ================= tutorial =================
+  beginTutorial() {
+    sfx.ensure();
+    sfx.startMusic();
+    this.mode = "tutorial";
+    this.speed = 1;
+    this.genWorld();
+    this.state = "running";
+    this.announceTutStep();
+    this.focusTut();
+  }
+
+  private tutInfo(step: number): { title: string; text: string; progress: { cur: number; max: number; label: string } | null } {
+    const militia = this.units.filter((u) => u.side === 0 && !u.dead && u.type === "militia").length;
+    switch (step) {
+      case 0: return { title: "The Warlord", text: "This is you — the Warlord of Emberfall. Click on the crowned figure to take command.", progress: null };
+      case 1: return { title: "The Villagers", text: "Your three villagers do all the work. Drag a box around them to select all three.", progress: null };
+      case 2: return { title: "The Forest", text: "With the villagers selected, right-click the marked trees to send them chopping wood.", progress: null };
+      case 3: return { title: "Stock the Stores", text: "Wood is the backbone of a realm. Let your stores reach 120 wood.", progress: { cur: Math.min(120, Math.floor(this.res.wood)), max: 120, label: "wood" } };
+      case 4: return { title: "Raise a House", text: "Houses feed your population. Select a villager, press House in the dock below, then click open ground near the keep.", progress: null };
+      case 5: return { title: "The Barracks", text: "Raise a Barracks the same way — from there you will train soldiers.", progress: null };
+      case 6: return { title: "Train the Levy", text: "Select the Barracks and train 2 Men-at-Arms. They cost food and gold.", progress: { cur: Math.min(2, militia), max: 2, label: "men" } };
+      case 7: return { title: "March as One", text: "Select your soldiers, then press F1 — they will follow your banner. Try F4 / F5 / F6 for formations.", progress: null };
+      case 8: return { title: "Blood the Steel", text: "Raiders ride from the camps! Lead your men and slay 4 bandits.", progress: { cur: Math.min(4, this.kills), max: 4, label: "slain" } };
+      default: return { title: "", text: "", progress: null };
+    }
+  }
+
+  private tutDone(step: number): boolean {
+    switch (step) {
+      case 0: return this.selUnits.includes(this.hero.id);
+      case 1: {
+        let n = 0;
+        for (const id of this.selUnits) {
+          const u = this.units.find((x) => x.id === id);
+          if (u && !u.dead && u.type === "villager") n++;
+        }
+        return n >= 3;
+      }
+      case 2:
+        return this.units.some((u) => u.side === 0 && u.type === "villager" && u.order === "gather" && u.node !== null && (this.nodes.find((x) => x.id === u.node)?.kind === "tree"));
+      case 3: return this.res.wood >= 120;
+      case 4: return this.buildings.some((b) => b.side === 0 && b.type === "house" && b.built);
+      case 5: return this.buildings.some((b) => b.side === 0 && b.type === "barracks" && b.built);
+      case 6: return this.units.filter((u) => u.side === 0 && !u.dead && u.type === "militia").length >= 2;
+      case 7: return this.tutFlags.follow;
+      case 8: return this.kills >= 4;
+      default: return false;
+    }
+  }
+
+  private advanceTut() {
+    this.tutStep++;
+    if (this.tutStep >= 9) {
+      this.banner("Trial Complete", "The sword is yours. Now take the Ironcrown.", "good");
+      this.end("tutorial", "none");
+      return;
+    }
+    if (this.tutStep === 8) this.startTutRaid();
+    this.announceTutStep();
+    this.focusTut();
+  }
+
+  private announceTutStep() {
+    const info = this.tutInfo(this.tutStep);
+    this.banner(`Trial ${ROMAN[this.tutStep]} — ${info.title}`, info.text, "info");
+    sfx.hornGood();
+  }
+
+  private focusTut() {
+    const f = this.tutFocus;
+    if (f) { this.cam.x = f.x; this.cam.y = f.y; this.clampCam(); }
+  }
+
+  private startTutRaid() {
+    this.phase = "raid";
+    this.phaseT = 0; this.phaseTotal = 1;
+    const camps = [RAID_CAMPS[0], RAID_CAMPS[1]];
+    for (let i = 0; i < 4; i++) {
+      const c = camps[i % 2];
+      this.pending.push({ type: "bandit", x: c.x + rnd(-50, 50), y: c.y + rnd(-50, 50), t: i * 0.6 });
+    }
+    this.banner("A Small Raid!", "4 bandits ride to test your steel.", "raid");
+    this.redFlash = 1;
+    sfx.horn();
+  }
+
+  get tutFocus(): { x: number; y: number; r: number } | null {
+    if (this.mode !== "tutorial" || this.state === "over") return null;
+    switch (this.tutStep) {
+      case 0: return { x: this.hero.x, y: this.hero.y, r: 42 };
+      case 1: {
+        const vs = this.units.filter((u) => u.side === 0 && u.type === "villager" && !u.dead);
+        if (!vs.length) return null;
+        const x = vs.reduce((s, u) => s + u.x, 0) / vs.length;
+        const y = vs.reduce((s, u) => s + u.y, 0) / vs.length;
+        return { x, y, r: 66 };
+      }
+      case 2:
+      case 3: return { x: this.tutWood.x, y: this.tutWood.y, r: 84 };
+      default: return null;
+    }
+  }
+
   // ================= hud snapshot =================
   getHud(): HudSnapshot {
     let sel: SelInfo = { kind: "none", label: "Nothing selected", counts: {}, total: 0, hp: 0, maxHp: 0, bType: null, built: true, progress: 1, queue: [], trains: [], hasVillager: false, status: "" };
@@ -1627,7 +1771,7 @@ export class Game {
     const armyCount = this.units.filter((u) => u.side === 0 && !u.dead && u.type !== "villager").length;
     const enemiesLeft = this.units.filter((u) => u.side === 1 && !u.dead).length + this.pending.length;
     const nextAge = AGES[this.age];
-    const preview = this.phase === "prep" && this.wave < TOTAL_WAVES
+    const preview = this.phase === "prep" && this.mode !== "tutorial" && this.wave < TOTAL_WAVES
       ? (Object.entries(waveComp(this.wave + 1)) as [UnitType, number][])
           .filter(([, c]) => c > 0)
           .map(([t, c]) => ({ name: UNITS[t].name, count: Math.max(1, Math.round(c * DIFFS[this.diff].count)) }))
@@ -1662,6 +1806,10 @@ export class Game {
         surge: { cd: this.surgeCd, max: SKILLS.surge.cd },
       },
       preview,
+      tutorial: this.mode === "tutorial" && this.state !== "over"
+        ? { step: this.tutStep, total: 9, ...this.tutInfo(this.tutStep) }
+        : null,
+      speed: this.speed,
     };
   }
 

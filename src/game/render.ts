@@ -748,6 +748,24 @@ export function drawWorld(g: Game) {
   drawOverlays(g, T);
   drawAir(g, T);
 
+  // tutorial focus marker
+  const tf = g.tutFocus;
+  if (tf) {
+    const p = 0.5 + 0.5 * Math.sin(T * 4.2);
+    c.strokeStyle = `rgba(246,212,136,${0.5 + 0.4 * p})`;
+    c.lineWidth = 3;
+    c.setLineDash([10, 7]);
+    c.lineDashOffset = -T * 30;
+    c.beginPath(); c.arc(tf.x, tf.y, tf.r + p * 6, 0, TAU); c.stroke();
+    c.setLineDash([]);
+    c.strokeStyle = "rgba(246,212,136,0.4)";
+    c.lineWidth = 1.5;
+    c.beginPath(); c.arc(tf.x, tf.y, tf.r * 0.62, 0, TAU); c.stroke();
+    const cy = tf.y - tf.r - 16 - p * 6;
+    tri(c, tf.x - 8, cy - 10, tf.x + 8, cy - 10, tf.x, cy, "#f6d488");
+    tri(c, tf.x - 8, cy - 13.5, tf.x + 8, cy - 13.5, tf.x, cy - 3.5, "rgba(246,212,136,0.45)");
+  }
+
   c.restore();
 
   // ----- screen-space -----

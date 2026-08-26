@@ -168,6 +168,9 @@ function SkillBtn({
   );
 }
 
+const ROM = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+const rom = (n: number) => ROM[Math.max(0, Math.min(ROM.length - 1, n - 1))];
+
 // ================= App =================
 export default function App() {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
@@ -175,14 +178,32 @@ export default function App() {
   const gameRef = useRef<Game | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [diff, setDiff] = useState<DiffKey>("king");
-  const [endInfo, setEndInfo] = useState<{ result: "victory" | "defeat"; stats: { day: number; kills: number; renown: number; buildings: number; reason: string } } | null>(null);
+  const [endInfo, setEndInfo] = useState<{ result: "victory" | "defeat" | "tutorial"; stats: { day: number; kills: number; renown: number; buildings: number; reason: string } } | null>(null);
+  const [best, setBest] = useState<{ wins: number; renown: number; kills: number; wave: number }>(() => {
+    try { return JSON.parse(localStorage.getItem("ironcrown_best") || "") as { wins: number; renown: number; kills: number; wave: number }; }
+    catch { return { wins: 0, renown: 0, kills: 0, wave: 0 }; }
+  });
 
   useEffect(() => {
     if (!cvRef.current) return;
     const g = new Game(
       cvRef.current,
       (h) => setHud(h),
-      (result, stats) => setEndInfo({ result, stats }),
+      (result, stats) => {
+        setEndInfo({ result, stats });
+        if (result !== "tutorial") {
+          setBest((prev) => {
+            const nb = {
+              wins: prev.wins + (result === "victory" ? 1 : 0),
+              renown: Math.max(prev.renown, stats.renown),
+              kills: Math.max(prev.kills, stats.kills),
+              wave: Math.max(prev.wave, stats.day),
+            };
+            try { localStorage.setItem("ironcrown_best", JSON.stringify(nb)); } catch { /* noop */ }
+            return nb;
+          });
+        }
+      },
     );
     gameRef.current = g;
     if (mmRef.current) g.attachMinimap(mmRef.current);
@@ -198,6 +219,7 @@ export default function App() {
   const afford = (cost: Partial<Record<Res, number>>) => !!hud && RES_KEYS.every((k) => (cost[k] || 0) <= hud.res[k]);
 
   const startGame = () => { setEndInfo(null); g()?.begin(diff); };
+  const startTutorial = () => { setEndInfo(null); g()?.beginTutorial(); };
   const toMenu = () => { setEndInfo(null); g()?.toMenu(); };
 
   const sel = hud?.sel;
@@ -249,7 +271,12 @@ export default function App() {
             </div>
 
             <div className="mx-auto flex items-center gap-3">
-              {hud.phase === "prep" ? (
+              {hud.tutorial ? (
+                <span className="flex items-center gap-2 font-display text-xs font-black tracking-[0.18em] text-[#f6d488]">
+                  <IcHammer size={14} className="text-[#e0aa3e]" />
+                  TRIAL {rom(hud.tutorial.step + 1)} / {rom(hud.tutorial.total)} — {hud.tutorial.title.toUpperCase()}
+                </span>
+              ) : hud.phase === "prep" ? (
                 <>
                   <span className="font-display text-xs font-bold tracking-[0.14em] text-[#cbbc92]">DAY {hud.day}</span>
                   <div className="w-40">
@@ -282,6 +309,21 @@ export default function App() {
               <span className="flex items-center gap-1.5 text-[12px] text-[#cbbc92]" title="renown">
                 <IcFlag size={15} className="text-[#e0aa3e]" /> <b className="tabular-nums text-[#f6d488]">{hud.renown}</b>
               </span>
+              <span className="flex items-center gap-0.5" title="Game speed">
+                {[1, 2, 3].map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => g()?.setSpeed(s)}
+                    className={`border px-1.5 py-0.5 font-display text-[10px] font-black tabular-nums transition-colors ${
+                      hud.speed === s
+                        ? "border-[#e0aa3e] bg-[#362816] text-[#f6d488]"
+                        : "border-[#5d4820] bg-[#191208] text-[#8a7a54] hover:border-[#8a6a2c] hover:text-[#cbbc92]"
+                    }`}
+                  >
+                    {s}×
+                  </button>
+                ))}
+              </span>
               <button className="ghost-btn !px-2.5 !py-1.5" onClick={() => g()?.toggleMute()} title="Mute (M)">
                 <IcSound muted={hud.muted} size={15} />
               </button>
@@ -309,6 +351,36 @@ export default function App() {
             })}
           </div>
 
+          {/* tutorial coach */}
+          {hud.tutorial && (
+            <div key={hud.tutorial.step} className="parchment coach-in absolute right-3 top-16 z-30 w-[312px] p-4">
+              <div className="flex items-center justify-between border-b border-[#b08c4a]/60 pb-1.5">
+                <span className="flex items-center gap-1.5 font-display text-[10px] font-black tracking-[0.22em] text-[#8a5c20]">
+                  <IcSword size={12} /> MASTER-AT-ARMS
+                </span>
+                <span className="font-display text-[11px] font-black text-[#5a3c14]">{rom(hud.tutorial.step + 1)} / {rom(hud.tutorial.total)}</span>
+              </div>
+              <div className="mt-1.5 font-display text-lg font-black leading-tight text-[#3c2508]">{hud.tutorial.title}</div>
+              <p className="mt-1 font-body text-[13px] leading-snug text-[#4d3413]">{hud.tutorial.text}</p>
+              {hud.tutorial.progress && (
+                <div className="mt-2">
+                  <div className="flex justify-between text-[10px] font-bold tracking-wider text-[#8a5c20]">
+                    <span>{hud.tutorial.progress.label.toUpperCase()}</span>
+                    <span className="tabular-nums">{hud.tutorial.progress.cur}/{hud.tutorial.progress.max}</span>
+                  </div>
+                  <div className="mt-0.5 h-2 border border-[#8a6a34] bg-[#cdb684]">
+                    <div
+                      className="h-full transition-[width] duration-300"
+                      style={{ width: `${Math.min(100, (hud.tutorial.progress.cur / hud.tutorial.progress.max) * 100)}%`, background: "linear-gradient(90deg,#a3701f,#e0aa3e)" }}
+                    />
+                  </div>
+                </div>
+              )}
+              <button className="parchment-btn mt-3 w-full py-1 font-display text-[10px] font-black tracking-[0.22em]" onClick={toMenu}>
+                ABANDON THE TRIAL
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -661,9 +733,37 @@ export default function App() {
                   <button className="big-btn mt-5 w-full" onClick={startGame}>
                     Raise Your Banner
                   </button>
+                  <button className="ghost-btn mt-2 flex w-full items-center justify-center gap-2" onClick={startTutorial}>
+                    <IcHammer size={15} className="text-[#e0aa3e]" />
+                    First to War? — Take the Trial (Tutorial)
+                  </button>
                   <div className="mt-3 text-center text-[11px] italic text-[#8a7a54]">
                     Defend your keep through {TOTAL_WAVES} waves · your Warlord must survive
                   </div>
+                </div>
+
+                <div className="panel-iron mt-3 p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-[11px] font-black tracking-[0.28em] text-[#e0aa3e]">CHRONICLES</span>
+                    <IcFlag size={13} className="text-[#8a6a2c]" />
+                  </div>
+                  {best.wins + best.renown + best.kills + best.wave > 0 ? (
+                    <div className="mt-2 grid grid-cols-4 gap-2 text-center">
+                      {[
+                        { l: "Crowns", v: best.wins },
+                        { l: "Renown", v: best.renown },
+                        { l: "Slain", v: best.kills },
+                        { l: "Wave", v: best.wave },
+                      ].map((s) => (
+                        <div key={s.l} className="border border-[#5d4820]/60 bg-[#191208] py-1.5">
+                          <div className="font-display text-base font-black tabular-nums text-[#f6d488]">{s.v}</div>
+                          <div className="text-[9px] tracking-[0.18em] text-[#8a7a54]">{s.l.toUpperCase()}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mt-2 text-[11.5px] italic text-[#8a7a54]">No deeds yet inscribed. The heralds await your first war.</div>
+                  )}
                 </div>
 
                 <div className="panel-iron mt-3 p-4">
@@ -706,7 +806,23 @@ export default function App() {
       )}
 
       {/* ============ END ============ */}
-      {hud?.state === "over" && endInfo && (
+      {hud?.state === "over" && endInfo && endInfo.result === "tutorial" && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70">
+          <div className="parchment coach-in w-[460px] p-7 text-center">
+            <IcCrown size={42} className="mx-auto text-[#a3701f]" />
+            <h2 className="font-display mt-2 text-4xl font-black tracking-[0.14em] text-[#3c2508]">TRIAL COMPLETE</h2>
+            <p className="mt-2 font-body text-[14px] italic leading-relaxed text-[#4d3413]">
+              You gather, build, train and fight — the basics are in your blood. The bandit camps still fester on the
+              horizon, and ten raids stand between you and the Ironcrown.
+            </p>
+            <div className="mt-5 flex justify-center gap-2">
+              <button className="big-btn !text-[15px]" onClick={toMenu}>Now, to the True War</button>
+            </div>
+            <div className="mt-3 text-[11px] italic text-[#8a5c20]">Your chronicle begins anew in a real battle.</div>
+          </div>
+        </div>
+      )}
+      {hud?.state === "over" && endInfo && endInfo.result !== "tutorial" && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/70">
           <div className="panel-iron fade-up w-[460px] p-7 text-center">
             {endInfo.result === "victory" ? (

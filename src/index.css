@@ -235,3 +235,40 @@ kbd.keycap {
   background: #5d4820;
   border-radius: 4px;
 }
+
+/* tutorial parchment coach */
+.parchment {
+  background:
+    radial-gradient(ellipse at 18% 8%, rgba(255, 250, 228, 0.65), transparent 55%),
+    radial-gradient(ellipse at 85% 95%, rgba(150, 110, 50, 0.28), transparent 50%),
+    linear-gradient(160deg, #f2e4bd 0%, #e9d6a7 55%, #ddc68e 100%);
+  border: 2px solid #8a6a34;
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 248, 220, 0.5),
+    inset 0 0 26px rgba(140, 100, 40, 0.28);
+  transform: rotate(-0.5deg);
+}
+.parchment-btn {
+  background: linear-gradient(180deg, #6b4a24, #4d3316);
+  border: 1px solid #8a6a34;
+  color: #f2e4bd;
+  transition: all 0.15s ease;
+}
+.parchment-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #82592b, #5d3e1b);
+  box-shadow: 0 0 10px rgba(224, 170, 62, 0.35);
+}
+@keyframes coachIn {
+  from {
+    opacity: 0;
+    transform: rotate(-0.5deg) translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-0.5deg) translateX(0);
+  }
+}
+.coach-in {
+  animation: coachIn 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
