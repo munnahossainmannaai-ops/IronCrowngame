@@ -29,6 +29,7 @@ export interface Unit {
   patrol: { x: number; y: number }[];
   patrolIdx: number;
   chargeT: number;
+  trampleT: number; px: number; py: number;
   dead: boolean;
 }
 
@@ -1603,6 +1604,7 @@ export class Game {
 
   private collideStatic(u: Unit) {
     for (const b of this.buildings) {
+      if (b.type === "farm") continue; // fields are walkable
       const hw = b.w / 2 + u.r * 0.7, hh = b.h / 2 + u.r * 0.7;
       const dx = u.x - b.x, dy = u.y - b.y;
       if (Math.abs(dx) < hw && Math.abs(dy) < hh) {
